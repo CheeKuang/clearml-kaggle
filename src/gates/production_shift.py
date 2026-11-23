@@ -23,6 +23,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from ..common.clearml_utils import fail_gate
 from .preflight import encoder_features, knn_interleaving, stats_features
 
 Image.MAX_IMAGE_PIXELS = None
@@ -46,7 +47,7 @@ class ImageSet:
 
 
 def list_images(folder: Path) -> list[Path]:
-    return sorted(p for p in folder.iterdir() if p.suffix.lower() in EXTENSIONS)
+    return sorted(p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() in EXTENSIONS)
 
 
 def opaque_windows(rgba: np.ndarray, tile: int, per_image: int, rng: np.random.Generator, min_mean: float = 20.0) -> list[np.ndarray]:
@@ -132,6 +133,52 @@ def run_check(prod_dir, root="data/oem_416", split="train", baseline_split="val"
     if out:
         Path(out).write_text(json.dumps(result, indent=2))
         print(f"written {out}")
+    return result
+
+
+def production_folder(pc) -> Path:
+    """The folder of production images: a ClearML Dataset (preflight.production.clearml_dataset_id) or a local dir."""
+    if ds_id := pc.get("clearml_dataset_id"):
+        from clearml import Dataset as ClearMLDataset
+
+        return Path(ClearMLDataset.get(dataset_id=ds_id).get_local_copy())
+    if pc.get("dir"):
+        return Path(pc.dir)
+    raise SystemExit("domain_check compares training with PRODUCTION, so it needs production images: set "
+                     "preflight.production.clearml_dataset_id (or preflight.production.dir)")
+
+
+def gate_production(cfg, task, reporter, root: Path, out_dir: Path) -> dict:
+    """The domain gate of the pipeline: does production look like the training split? Fails the Task (exit 2) when the
+    production shift score is above preflight.domain_shift.max_shift and the mode is `gate`. The train-vs-val score is
+    logged next to it as the baseline. Needs no production labels."""
+    p, d, pc = cfg.preflight, cfg.preflight.domain_shift, cfg.preflight.production
+    prod, used, skipped = production_set(production_folder(pc), pc.tile, pc.n, pc.per_image, cfg.seed)
+    ref = split_set(root, p.reference_split, pc.n, cfg.seed, cfg.data.divide_by)
+    base = split_set(root, p.candidate_split, pc.n, cfg.seed, cfg.data.divide_by)
+    print(f"[domain] {len(ref)} tiles of {p.reference_split}, {len(prod)} production windows from {used} images ({skipped} skipped)")
+    feats = (lambda ds: encoder_features(ds, cfg)) if d.feature == "encoder" else stats_features
+    f_ref = feats(ref)
+    scores = {"production": knn_interleaving(f_ref, feats(prod), d.k), f"{p.candidate_split}_baseline": knn_interleaving(f_ref, feats(base), d.k)}
+    flat = {"production_images": float(used), "production_windows": float(len(prod))}
+    for name, sc in scores.items():
+        flat.update({f"{name}/{k}": v for k, v in sc.items() if isinstance(v, (int, float))})
+    for key, val in flat.items():
+        reporter.scalar("domain/production", key, val, 0)
+        reporter.single(f"domain/{key}", val)
+    shift = scores["production"]["shift_score"]
+    violations = [f"production shift_score {shift:.3f} > {d.max_shift}"] if shift > d.max_shift else []
+    if used < 100:
+        print(f"[domain] WARNING: only {used} independent production images; the score is optimistic below about 100")
+    result = {"mode": d.mode, "passed": not violations, "violations": violations, "scores": scores, "production_images": used}
+    reporter.scalar("domain/production", "passed", float(not violations), 0)
+    (out_dir / "domain_check.json").write_text(json.dumps(result, indent=2))
+    if task is not None:
+        task.upload_artifact("domain_check", artifact_object=result)
+    print(f"[domain] production vs {p.reference_split}: shift {shift:.3f} (baseline {p.candidate_split}: "
+          f"{scores[f'{p.candidate_split}_baseline']['shift_score']:.3f}) passed={not violations}")
+    if violations and d.mode == "gate":
+        fail_gate(task, "domain_gate", "; ".join(violations))
     return result
 
 

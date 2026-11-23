@@ -9,8 +9,8 @@ spec: "building=unet:resnet34_imagenet,road=unet:resnet34_imagenet,water=unet:re
 folder: null
 tile_size: 1280           # the server's INPUT_SIZE / SLICE_SIZE
 tiles: 1                  # tiles per request: 1 = a crop up to 1280 x 1280
-repeats: 3
-workers: 2                # the server's THREAD_POOL_SIZE
+repeats: 3                # number of times to repeat the request for averaging or stability
+workers: 2                # the server's THREAD_POOL_SIZE (number of worker threads handling requests)
 intra: 2                  # onnxruntime threads per model (the server uses 2)
 cpu_limit: 8              # production container: 4 vCPU request, 8 vCPU limit, 8 GiB memory
 memory_limit_gib: 8

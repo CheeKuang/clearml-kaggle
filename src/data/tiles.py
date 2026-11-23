@@ -54,9 +54,25 @@ def flip_rotate(a) -> Callable:
     return apply
 
 
+def train_transform(a) -> Callable:
+    """flip_rotate, then (if `augment.photometric.enabled`) the production-look photometric augmentation (haze, mosaic
+    patches, shadows, colour, blur, noise; src/data/production_look.py)."""
+    geo = flip_rotate(a)
+    ph = a.get("photometric")
+    if not (ph and ph.get("enabled")):
+        return geo
+    from src.data.production_look import production_look
+
+    look = production_look(ph)
+
+    def apply(x, y):
+        return look(*geo(x, y))
+    return apply
+
+
 class TileDataset(Dataset):
     """Map-style dataset: len(ds), ds[i] -> (image, mask) tensors, (C, H, W) each, after `transform` if one is set.
-    `augment=True` is the shortcut for `transform=flip_rotate(cfg.augment)`; use it for the training split only."""
+    `augment=True` is the shortcut for `transform=train_transform(cfg.augment)`; use it for the training split only."""
 
     def __init__(self, root: Path, split: str, cfg, augment: bool = False, limit: int | None = None, seed: int = 0,
                  transform: Callable | None = None):
@@ -67,7 +83,7 @@ class TileDataset(Dataset):
             pick = np.random.default_rng(seed).choice(len(self.imgs), limit, replace=False)
             self.imgs = [self.imgs[i] for i in sorted(pick)]
         self.mask_dir, self.c = root / split / "masks", cfg.data
-        self.transform = transform or (flip_rotate(cfg.augment) if augment else None)
+        self.transform = transform or (train_transform(cfg.augment) if augment else None)
         self.class_names = class_names(self.c)
         if self.c.get("classes"):
             check_class_ids(self)

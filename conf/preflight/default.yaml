@@ -11,6 +11,13 @@ domain_shift:             # k-NN interleaving
   k: 10
   max_shift: 0.5          # 0 = perfectly interleaved, 1 = fully separated
 
+production:               # the domain_check step compares the reference split with these production images (no labels needed)
+  clearml_dataset_id: null  # a ClearML Dataset of production images (PNG / JPEG / TIFF; transparent pixels are never used) ...
+  dir: null                 # ... or a local folder
+  tile: 416                 # window size in px: the same as the training crops
+  n: 300                    # windows / tiles per side
+  per_image: 8              # at most this many windows from one production image
+
 label_balance:            # positive-pixel share per tile and class + Wasserstein distance
   enabled: true
   mode: diagnostic

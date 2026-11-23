@@ -22,6 +22,10 @@ train:
   num_workers: 4
   amp: true
   patience: 8
+  init_from: null             # start a NEW run from the weights of a trained checkpoint (https://... URL or local .ckpt): weights only, epoch/optimizer/schedule start fresh
+  init_part: encoder          # what to take from init_from: encoder = only the encoder, all = the whole network
+  freeze_encoder: false       # true = the encoder is not trained (weights and BatchNorm statistics stay as loaded); only the decoder learns
+  unfreeze_at_epoch: null     # with freeze_encoder: true, the encoder is frozen for epochs 0..N-1 and trains from epoch N (freeze, then unfreeze)
   resume_from: null           # a checkpoint (https://... URL or local .ckpt) to continue from: epoch, optimizer, LR schedule and early-stopping state come back
   deterministic: true         # Lightning "warn": deterministic kernels where torch has them, a warning where it does not
 
@@ -29,10 +33,24 @@ augment:                      # training split only; image and mask get the same
   hflip: 0.5                  # probability of a horizontal flip
   vflip: 0.5                  # probability of a vertical flip
   rot90: true                 # rotate by 0, 90, 180 or 270 degrees at random
+  photometric:                # image only, after the flips: imitates Google imagery in Chisel (src/data/production_look.py)
+    enabled: false            # true = haze, mosaic patches, shadows, colour jitter, blur, noise, each with its probability below
+    p_jitter: 0.8             # brightness / contrast / saturation / gamma on the whole tile
+    p_haze: 0.4               # blend toward light grey "air", half the time stronger toward one side
+    p_patches: 0.4            # 1..max_patches rectangles (32 px grid) with their own colour and haze: stitched imagery
+    p_shadows: 0.3            # soft dark rotated rectangles, like building shadows
+    p_blur: 0.2
+    p_noise: 0.2
+    haze_max: 0.5             # strongest haze blend (0 = none, 1 = only air)
+    max_patches: 3
+    max_shadows: 4
+    shadow_factor: [0.45, 0.75]  # a shadow multiplies the pixels by a value in this range
+    jitter: {brightness: 0.15, contrast: 0.2, saturation: 0.3, gamma: 0.25}
 
 optimizer:
   name: AdamW
   lr: 3.0e-4
+  encoder_lr_mult: 1.0       # the encoder learns at lr * this (e.g. 0.1 after an unfreeze); 1.0 = same rate as the decoder
   weight_decay: 1.0e-4
 
 sweep:                        # post-training, on the best checkpoint
@@ -83,13 +101,21 @@ clearml:                      # everything under here is about ClearML, not abou
     - train.batch_size
     - train.epochs
     - train.resume_from
+    - train.init_from
+    - train.init_part
+    - train.freeze_encoder
+    - train.unfreeze_at_epoch
+    - optimizer.encoder_lr_mult
     - augment.hflip
     - augment.vflip
     - augment.rot90
+    - augment.photometric.enabled
     - data.root
     - data.clearml_dataset_id
     - preflight.enabled
     - preflight.domain_shift.mode
+    - preflight.production.clearml_dataset_id
+    - preflight.production.dir
     - preflight.label_balance.mode
     - serve.source
     - serve.spec

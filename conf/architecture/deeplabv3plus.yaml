@@ -1,4 +1,5 @@
 # @package model
-_target_: segmentation_models_pytorch.create_model
+# (line above: Hydra package header, must stay alone on its line) Define the model package for Hydra configuration
+_target_: segmentation_models_pytorch.create_model # Create a DeepLabV3Plus model using segmentation_models_pytorch lib 
 arch: DeepLabV3Plus
 decoder_channels: 256

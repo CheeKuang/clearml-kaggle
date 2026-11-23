@@ -14,13 +14,14 @@ from omegaconf import OmegaConf
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
+BEFORE_REFACTOR = "b08ebb6"          # the last commit before TileDataset got its transform= argument (6c1f33d)
 sys.path.insert(0, str(ROOT))
 from src.data import tiles as new  # noqa: E402
 
 
 def _old_module():
-    """The committed version of src/data/tiles.py, loaded under another name."""
-    src = subprocess.run(["git", "show", "HEAD:src/data/tiles.py"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    """src/data/tiles.py as it was before the refactor, loaded under another name."""
+    src = subprocess.run(["git", "show", f"{BEFORE_REFACTOR}:src/data/tiles.py"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
     mod = types.ModuleType("tiles_old")
     exec(compile(src, "tiles_old.py", "exec"), mod.__dict__)
     return mod

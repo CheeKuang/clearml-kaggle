@@ -70,7 +70,27 @@ class SegModule(L.LightningModule):
         loss = self.loss(self(x), y)
         self.log("train/loss", loss, on_step=False, on_epoch=True)
         self.log("train/lr", self.optimizers().param_groups[0]["lr"], on_step=False, on_epoch=True)  # cosine schedule
+        self.log("train/lr_encoder", self.optimizers().param_groups[1]["lr"], on_step=False, on_epoch=True)  # lr * encoder_lr_mult
         return loss
+
+    def set_encoder_frozen(self, epoch: int) -> bool:
+        """train.freeze_encoder: the encoder does not train. With train.unfreeze_at_epoch = N it is frozen for epochs 0..N-1 and trains from
+        epoch N on (stage 1: the new decoder learns on the pretrained features; stage 2: everything is fine-tuned). A frozen encoder is also
+        kept in eval mode so its BatchNorm statistics do not move. Returns True when the encoder is frozen in this epoch."""
+        c = self.cfg.train
+        if not c.get("freeze_encoder"):
+            return False
+        until = c.get("unfreeze_at_epoch")
+        frozen = until is None or epoch < int(until)
+        for p in self.model.encoder.parameters():
+            p.requires_grad = not frozen
+        self.model.encoder.train(not frozen)
+        if until is not None and epoch == int(until):
+            print(f"[unfreeze] epoch {epoch}: the encoder trains from here (learning rate x {float(self.cfg.optimizer.get('encoder_lr_mult', 1.0))})", flush=True)
+        return frozen
+
+    def on_train_epoch_start(self):
+        self.set_encoder_frozen(self.current_epoch)
 
     def on_validation_epoch_start(self):
         self._counts = torch.zeros(len(self.names), 3, device=self.device)     # per class: tp, fp, fn
@@ -104,6 +124,11 @@ class SegModule(L.LightningModule):
 
     def configure_optimizers(self):
         o = self.cfg.optimizer
-        optimizer = getattr(torch.optim, o.name)(self.parameters(), lr=o.lr, weight_decay=o.weight_decay)
+        # two parameter groups: the decoder / head at o.lr, the encoder at o.lr * encoder_lr_mult (a gentler rate for the pretrained part).
+        # A frozen encoder keeps its place in the optimizer: parameters without a gradient are skipped, and they join in when unfrozen.
+        enc = list(self.model.encoder.parameters())
+        rest = [p for p in self.parameters() if all(p is not q for q in enc)]
+        mult = float(o.get("encoder_lr_mult", 1.0))
+        optimizer = getattr(torch.optim, o.name)([{"params": rest, "lr": o.lr}, {"params": enc, "lr": o.lr * mult}], lr=o.lr, weight_decay=o.weight_decay)
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=self.cfg.train.epochs)
         return {"optimizer": optimizer, "lr_scheduler": scheduler}

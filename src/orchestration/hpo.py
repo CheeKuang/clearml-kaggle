@@ -29,7 +29,7 @@ def make_study(cfg) -> optuna.Study:
                                 pruner=optuna.pruners.MedianPruner(n_startup_trials=5, n_warmup_steps=3))
 
 
-def run_clearml_optimizer(cfg):
+def run_clearml_optimizer(cfg): 
     from clearml.automation import (DiscreteParameterRange, HyperParameterOptimizer, LogUniformParameterRange,
                                     UniformParameterRange)
     from clearml.automation.optuna import OptimizerOptuna
@@ -69,7 +69,7 @@ def suggest(trial: optuna.Trial, s):
     return trial.suggest_categorical(s.name, list(s["values"]))
 
 
-def run_manual(cfg):
+def run_manual(cfg): # 
     ctl = Task.init(project_name=cfg.base_task.project, task_name=cfg.controller_task_name + "-manual",
                     task_type=Task.TaskTypes.optimizer, reuse_last_task_id=False)
     base, study = base_task_of(cfg), make_study(cfg)

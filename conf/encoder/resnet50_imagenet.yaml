@@ -1,0 +1,7 @@
+# @package _global_
+# ResNet-50 encoder, ImageNet-pretrained weights (downloaded by smp the first time). 3-channel RGB, like resnet34_imagenet.
+model:
+  encoder_name: resnet50
+  encoder_weights: imagenet
+pretrain:
+  source: smp

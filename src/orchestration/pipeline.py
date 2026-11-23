@@ -1,8 +1,9 @@
 """ClearML pipeline, ONE MODEL PER CLASS (production serves one model per class).
 
-    domain_check ──┐                 ┌─> train_<class> ─┐
-                   ├─> both gates ───┤        ...       ├─> serve_gate_post
-    serve_gate_pre ┘                 └─> train_<class> ─┘
+    domain_check ──┐   (train <-> production images)
+    label_check ───┼─> all gates ───┬─> train_<class> ─┐
+    serve_gate_pre ┘   (train <-> val)│        ...       ├─> serve_gate_post
+                                     └─> train_<class> ─┘
     pre: untrained models of the configured architectures; post: the real exported ONNX models, all together
 
   python -m src.orchestration.pipeline --dry-run          # print the steps and their overrides, touch nothing
@@ -38,10 +39,12 @@ def plan(c, classes: list[str] | None = None) -> list[dict]:
                 "base_task_name": c.steps[kind].task, "execution_queue": c.steps[kind].queue,
                 "parameter_override": overrides(c.params, extra or {})}
 
-    trains = [step(f"train_{n}", "train", ["domain_check", "serve_gate_pre"],
+    GATES = ["domain_check", "label_check", "serve_gate_pre"]
+    trains = [step(f"train_{n}", "train", GATES,
                    {**c.train_params, "data": c.classes[n].get("data", n), "architecture": c.classes[n].architecture,
                     "encoder": c.classes[n].encoder, "loss": c.classes[n].get("loss")}) for n in names]
     return [step("domain_check", "domain_check", extra={"data": c.get("check_data", "loveda")}),
+            step("label_check", "label_check", extra={"data": c.get("check_data", "loveda")}),
             step("serve_gate_pre", "serve_gate", extra={**c.serve_params, "serve.source": "random", "serve.spec": spec}),
             *trains,
             step("serve_gate_post", "serve_gate", [t["name"] for t in trains], {**c.serve_params, "serve.source": "tasks"})]

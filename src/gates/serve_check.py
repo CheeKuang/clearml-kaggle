@@ -8,6 +8,9 @@ server does, and requests of --tiles tiles of 1280 x 1280 run through the same p
 It reports latency, peak memory and the average number of busy CPU cores, and fails (exit code 2) above the memory or
 latency limit. Only meaningful inside a container that enforces the real limits (docker --cpus/--memory, a k8s pod).
 Not covered: image decoding, alpha masking, winner-take-all, colouring and PNG encoding of the real server.
+
+cover if the model is able to run on chisel server with the specified resource limits and request patterns. before and after training
+
 """
 from __future__ import annotations
 

@@ -32,6 +32,32 @@ from .module import SegModule
 from .sweep import report_sweep, run_sweep
 
 
+def apply_init_and_freeze(module, cfg):
+    """train.init_from: load weights (the encoder only, or everything) from a trained checkpoint into this fresh model;
+    train.freeze_encoder: stop training the encoder. Both print what they did, so the log shows what a run really started from."""
+    src = cfg.train.get("init_from")
+    if src:
+        if str(src).startswith(("http://", "https://", "s3://", "gs://")):
+            from clearml import StorageManager
+            src = StorageManager.get_local_copy(str(src))
+        state = torch.load(src, map_location="cpu", weights_only=False)["state_dict"]
+        prefix = "model.encoder." if cfg.train.get("init_part", "encoder") == "encoder" else "model."
+        part = {k[len(prefix):]: v for k, v in state.items() if k.startswith(prefix)}
+        target = module.model.encoder if prefix == "model.encoder." else module.model
+        have = set(target.state_dict())
+        missing, unexpected = have - set(part), set(part) - have        # counted here: smp's encoder load_state_dict returns nothing
+        target.load_state_dict(part, strict=False)
+        print(f"[init] loaded {len(part)} tensors ({cfg.train.get('init_part', 'encoder')}) from {src}; missing {len(missing)}, unexpected {len(unexpected)}", flush=True)
+        extra = {k for k in unexpected if not k.startswith("fc.")}      # ResNet encoders in smp drop their unused classifier ("fc.*")
+        if not part or missing or extra:
+            raise RuntimeError(f"init_from does not match this model (wrong architecture or encoder?): {len(missing)} missing, {len(extra)} unexpected tensors")
+    if cfg.train.get("freeze_encoder"):
+        for p in module.model.encoder.parameters():
+            p.requires_grad = False
+        n_train = sum(p.numel() for p in module.parameters() if p.requires_grad)
+        print(f"[freeze] encoder frozen: {n_train / 1e6:.2f} M of {sum(p.numel() for p in module.parameters()) / 1e6:.2f} M parameters will train", flush=True)
+
+
 def upload(task, **artifacts):
     if task:
         for name, obj in artifacts.items():
@@ -80,6 +106,9 @@ def main(cfg: DictConfig):
     upload(task, resolved_config=out_dir / "resolved_config.yaml", hydra_snapshot=out_dir / ".hydra")
 
     root = resolve_root(cfg)
+    if cfg.clearml.enabled and not cfg.data.get("clearml_dataset_id"):
+        print(f"[reproducibility] WARNING: data.clearml_dataset_id is null, so this run reads the local folder {root} and a "
+              "ClearML clone on another machine will not get the same data. Pass data.clearml_dataset_id=<id>.", flush=True)
     preflight = gate_preflight(cfg, task, reporter, root, out_dir) if cfg.preflight.enabled else {}
     data = data_fingerprint(root, cfg.data.splits.values())                  # which exact files (per-file in metadata)
     split = json.loads((root / "split.json").read_text()) if (root / "split.json").exists() else None
@@ -90,6 +119,7 @@ def main(cfg: DictConfig):
     val_dl = DataLoader(TileDataset(root, cfg.data.splits.val, cfg), **kw)
 
     module = SegModule(cfg)
+    apply_init_and_freeze(module, cfg)
     precision = "16-mixed" if cfg.train.amp and dev == "cuda" else 32
     ckpt = ModelCheckpoint(dirpath=out_dir / "checkpoints", filename="best", monitor="val/iou", mode="max", save_top_k=1)
     trainer = L.Trainer(max_epochs=cfg.train.epochs, accelerator="auto", devices=1, precision=precision,

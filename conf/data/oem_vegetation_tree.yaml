@@ -1,0 +1,9 @@
+# ONE binary class "vegetation" = TREES ONLY (OEM id 5): individual trees, groups of trees and dense forest.
+# Agriculture land (id 7) is left out on purpose: farmland and ploughed fields do not match the definition
+# "denser forested areas, for hide and deploy". Rangeland (2) is left out as well. The output stays named "vegetation"
+# (vegetation.onnx), so the server needs no change.
+defaults:
+  - _oem_base
+  - _self_
+classes:
+  vegetation: [5]

@@ -1,6 +1,7 @@
 # ONE binary class for a per-class model (production serves one model per class).
 defaults:
-  - _loveda_base
-  - _self_
+#Hydra specifically defines defaults as a list of instructions (called the Defaults List) that tells it what order to load and merge configurations:
+  - _loveda_base # 
+  - _self_ # Include self-specific configurations
 classes:
   building: [2]

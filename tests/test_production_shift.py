@@ -63,6 +63,42 @@ def test_image_set_matches_what_the_feature_function_needs():
     assert len(ds) == 4 and stats_features(ds).shape == (4, 12)         # 3 channels x (mean, std, p5, p95)
 
 
+def test_gate_production_passes_for_similar_and_fails_for_different_images():
+    from omegaconf import OmegaConf
+
+    from src.gates.production_shift import gate_production
+
+    class Rep:
+        def scalar(self, *a): pass
+        def single(self, *a): pass
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        for split, seed in (("train", 1), ("val", 2)):
+            (tmp / split / "images").mkdir(parents=True)
+            for i in range(30):
+                _png(tmp / split / "images" / f"{i}.png", (100, 120, 90), size=(32, 32), seed=seed * 100 + i)
+        for name, rgb in (("same", (100, 120, 90)), ("other", (230, 40, 40))):
+            (tmp / name).mkdir()
+            for i in range(30):
+                _png(tmp / name / f"{i}.png", rgb, size=(64, 64), seed=500 + i)
+        out = {}
+        for name in ("same", "other"):
+            cfg = OmegaConf.create({"seed": 0, "data": {"divide_by": 255.0}, "preflight": {
+                "reference_split": "train", "candidate_split": "val",
+                "domain_shift": {"feature": "stats", "k": 5, "max_shift": 0.5, "mode": "diagnostic"},
+                "production": {"clearml_dataset_id": None, "dir": str(tmp / name), "tile": 32, "n": 60, "per_image": 4}}})
+            out[name] = gate_production(cfg, None, Rep(), tmp, tmp)
+        assert out["same"]["passed"] and not out["other"]["passed"]
+        cfg.preflight.domain_shift.mode = "gate"
+        try:
+            gate_production(cfg, None, Rep(), tmp, tmp)
+        except SystemExit as e:
+            assert e.code == 2
+        else:
+            raise AssertionError("a different production domain must fail the gate")
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

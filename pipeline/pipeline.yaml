@@ -16,7 +16,8 @@ version: "2.0.0"
 controller_queue: services      # queue served by an agent that runs the pipeline controller itself (or use --local)
 
 steps:                          # task = name of the base Task in the ClearML project, queue = where its agent listens
-  domain_check: {task: domain-check, queue: kaggle}           # image + label-balance check over all classes
+  domain_check: {task: domain-check, queue: kaggle}           # train vs PRODUCTION images (needs preflight.production.*)
+  label_check:  {task: label-check,  queue: kaggle}           # label balance + rarity, train vs val, every class
   serve_gate:   {task: serve-gate,   queue: kaggle}           # runs twice: before (untrained) and after training
   train:        {task: Unet-resnet34, queue: kaggle}          # cloned once per class
 
@@ -33,7 +34,7 @@ params:
   data.clearml_dataset_id: null   # pass --param data.clearml_dataset_id=<id> (printed by python -m src.data.upload)
 
 train_params:                       # train steps only
-  preflight.enabled: false          # domain_check already gated this run
+  preflight.enabled: false          # domain_check and label_check already gated this run
 
 serve_params:                       # both serve_gate steps (the production limits are in conf/serve/default.yaml)
   serve.memory_limit_gib: 8
