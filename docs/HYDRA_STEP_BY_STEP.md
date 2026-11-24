@@ -140,7 +140,7 @@ pos_weight: 3.0
   ordinary list. OmegaConf does **not** know what a defaults list means. Only **Hydra** does (lesson 6). That is the
   line between the two libraries.
 
-**Same thing in your code:** `src/orchestration/pipeline.py:95` reads `pipeline/pipeline_oem.yaml` with
+**Same thing in your code:** `src/orchestration/pipeline.py:155` reads `pipeline/pipeline_oem.yaml` with
 `OmegaConf.load` (no Hydra: that file has no defaults list), and then reads `cfg.classes`, `cfg.steps` with dots.
 
 **Check your understanding.** *`cfg.data.classes.road` printed `[4]`. Why a list and not just `4`?*
@@ -308,7 +308,7 @@ OmegaConf.merge(cfg, OmegaConf.from_dotlist(['loss.focal=1']))
 **Same thing in your code:**
 - Hydra merges `conf/loss/default.yaml`, then `conf/loss/road.yaml` (`defaults: [default, _self_]`), then your
   command line: exactly the three layers above.
-- `src/orchestration/pipeline.py:101`: `OmegaConf.merge(cfg[key], dict(...))` merges your `--param key=value` flags
+- `src/orchestration/pipeline.py:161`: `OmegaConf.merge(cfg[key], dict(...))` merges your `--param key=value` flags
   into the pipeline YAML's `params`.
 - The struct error you just saw is the same one in `CONFIG_TO_TRAIN.md` section 6 (`train.epochz=5`).
 
@@ -393,10 +393,10 @@ loaded back equal: True
 
 | Call | Where | Why there |
 |---|---|---|
-| `to_container(cfg, resolve=True)` | `clearml_utils.py:148, 151`, `metadata.py:64` | ClearML and JSON need plain dicts |
-| `select` + `is_config` | `clearml_utils.py:138-139` | build the ClearML Overrides from the tunable keys; a key that is a whole block (for example `data` after a composed run) is left out, because a block is not a `key=value` override |
-| `save(..., resolve=True)` | `train.py:67` (`run_config/config.yaml`), `train.py:117` | a run's config that works without the resolvers or the other files |
-| `create(to_container(..., resolve=True))` | `export_onnx.py:177, 199` | freeze every `${...}` to a value before changing `encoder_weights` |
+| `to_container(cfg, resolve=True)` | `clearml_utils.py:210, 151`, `metadata.py:96` | ClearML and JSON need plain dicts |
+| `select` + `is_config` | `clearml_utils.py:177-189` | build the ClearML Overrides from the tunable keys; a key that is a whole block (for example `data` after a composed run) is left out, because a block is not a `key=value` override |
+| `save(..., resolve=True)` | `train.py:103` (`run_config/config.yaml`), `train.py:297` | a run's config that works without the resolvers or the other files |
+| `create(to_container(..., resolve=True))` | `export_onnx.py:226, 199` | freeze every `${...}` to a value before changing `encoder_weights` |
 
 **Why `resolve=True` when saving?** Unresolved, the file would say `classes: ${len:${data.classes}}`, which only works
 if the `len` resolver is registered and every referenced key is in the same file. Resolved, it is plain YAML anyone
@@ -489,7 +489,7 @@ output dir: /Users/khoocheekuang/Desktop/chisel_pipeline_new/outputs/2026-11-23/
 - `data:` holds `_base.yaml` **and** `road.yaml` together; `loss:` came from `loss/default.yaml`; `model:` holds
   `arch/conv.yaml` plus the two keys from `config.yaml`. Lesson 6 explains how.
 - `choices` is which file Hydra picked in each group. Your `init_clearml` reads exactly this
-  (`hc.runtime.choices`, `clearml_utils.py:135`) to write `Overrides/data = oem_road` and not the whole data block.
+  (`hc.runtime.choices`, `clearml_utils.py:182`) to write `Overrides/data = oem_road` and not the whole data block.
 - `overrides: []`: nothing on the command line.
 
 ### The output folder *(listed here)*
@@ -526,9 +526,9 @@ and in that folder: `.hydra/overrides.yaml` is `- train.epochs=5`, and `.hydra/c
 second, and the default folder name is `outputs/<date>/<HH-MM-SS>`, so the second run wrote over the first one's
 `.hydra/` files. In practice runs are minutes apart; just know that the folder name is the start time to the second.
 
-**Same thing in your code:** every entry point has the decorator: `train.py:110`, and the four gates
-(`domain_check.py:21`, `label_check.py:20`, `leakage_check.py:56`, `serve_gate.py:79`), all with
-`config_path="../../conf"` (relative to the script's folder). `train.py:112` takes the output folder from
+**Same thing in your code:** every entry point has the decorator: `train.py:288`, and the four gates
+(`domain_check.py:21`, `label_check.py:20`, `leakage_check.py:59`, `serve_gate.py:79`), all with
+`config_path="../../conf"` (relative to the script's folder). `train.py:290` takes the output folder from
 `HydraConfig.get().runtime.output_dir`; every file of a run (checkpoints, ONNX, metadata) goes there, and `outputs/`
 is in `.gitignore`.
 
@@ -743,7 +743,7 @@ Quote any override with `[`, `]` or `~`: `'sweep.tta=[none,flip]'`, `'~seed'` (a
 
 **Same thing in your code:** every `python -m src.training.train data=oem_road loss=road train.epochs=2` you type uses
 this grammar. The ClearML side writes the **same** grammar: `recompose` turns each changed Override into
-`f"{k}={_quote(_fmt(v))}"` (`clearml_utils.py:109`), and `_quote` (lines 98-102) adds the quotes that values with `[`,
+`f"{k}={_quote(_fmt(v))}"` (`clearml_utils.py:143`), and `_quote` (lines 132-136) adds the quotes that values with `[`,
 `,`, `:` or spaces need.
 
 **Why `+` for new keys instead of just accepting them?** Because of `train.epochz=5`: without the rule, a typo would
@@ -821,11 +821,11 @@ Edge case: if `data=road` had **not** been removed, the list would have `data=ro
 be relying on "the last one wins" (the break-it of lesson 7). Removing it makes the result clear.
 
 **Same thing in your code:**
-- `recompose` in `src/common/clearml_utils.py:105-109`: exactly the four steps above, with `hydra.compose` inside
+- `recompose` in `src/common/clearml_utils.py:139-143`: exactly the four steps above, with `hydra.compose` inside
   the already-running Hydra app (so no `initialize_config_dir` is needed there).
-- `compose_config` in `src/export_onnx.py:38-46`: uses `compose` directly when Hydra is already running, and wraps it
+- `compose_config` in `src/export_onnx.py:57-63`: uses `compose` directly when Hydra is already running, and wraps it
   in `initialize_config_dir` when called from a plain script (`python -m src.export_onnx --random ...`).
-- `src/gates/production_shift.py:114-117` and the tests (`tests/test_offline.py`, `tests/test_freeze_init.py`) build
+- `src/gates/production_shift.py:121-124` and the tests (`tests/test_offline.py`, `tests/test_freeze_init.py`) build
   configs the same way.
 
 **Why not call the `@hydra.main` function again?** It runs once per process, owns the output folder and parses
@@ -839,7 +839,7 @@ HydraException: initialize_config_dir() requires an absolute config_dir as input
 ```
 
 `config_path` in `@hydra.main` is the other way round: relative to the script's folder. The lesson script builds the
-absolute path from `__file__`, like `export_onnx.py:45` does with `Path(__file__).resolve().parents[1] / "conf"`.
+absolute path from `__file__`, like `export_onnx.py:64` does with `Path(__file__).resolve().parents[1] / "conf"`.
 
 **Break it:** in `lesson_8_compose.py`, compose with `overrides=["data=building", "data=road"]`. Predict which data
 block you get.
@@ -906,7 +906,7 @@ two classes -> Conv2d(3, 2, kernel_size=(3, 3), stride=(1, 1), padding=(1, 1))
 - With `+data.classes.building=[8]` the **same** files built `Conv2d(3, 2, ...)`: lesson 2's `${len:...}` gave 2,
   and `instantiate` passed it on. Nothing in the Python code changed.
 
-**Same thing in your code:** `src/model_factory.py:13`:
+**Same thing in your code:** `src/model_factory.py:14`:
 
 ```python
 model = instantiate(cfg.model, _convert_="all")
@@ -938,51 +938,49 @@ block except `_target_` (and other `_..._` keys) becomes an argument. That is wh
 It reads every `.py` file under `src/`, skips comments and docstrings, and names the lesson of each call. Run:
 `.venv/bin/python docs/learn_hydra/lesson_10_map.py | sort -s -k2,2n`
 
-### Output *(run here: 39 lines)*
+### Output *(run here, after the readability pass: 37 lines)*
 
 ```
-lesson 1  src/data/make_test_set.py:61           make a config object           classes = OmegaConf.to_container(OmegaConf.load(ROOT / "conf
-lesson 1  src/export_onnx.py:34                  make a config object           return OmegaConf.create(json.loads(Path(a.metadata).read_tex
-lesson 1  src/export_onnx.py:177                 make a config object           cfg = OmegaConf.create(OmegaConf.to_container(
-lesson 1  src/export_onnx.py:199                 make a config object           cfg = OmegaConf.create(OmegaConf.to_container(load_cfg(a), r
+lesson 1  src/data/make_test_set.py:82           make a config object           classes = OmegaConf.to_container(OmegaConf.load(ROOT / "conf
+lesson 1  src/export_onnx.py:53                  make a config object           return OmegaConf.create(json.loads(Path(a.metadata).read_tex
+lesson 1  src/export_onnx.py:226                 make a config object           cfg = OmegaConf.create(OmegaConf.to_container(cfg, resolve=T
 lesson 1  src/orchestration/hpo.py:121           make a config object           (run_clearml_optimizer if a.mode == "clearml" else run_manua
-lesson 1  src/orchestration/pipeline.py:95       make a config object           cfg = OmegaConf.load(a.config)
+lesson 1  src/orchestration/pipeline.py:155      make a config object           cfg = OmegaConf.load(a.config)
 lesson 2  src/__init__.py:4                      custom ${...} resolver         OmegaConf.register_new_resolver("len", lambda x: len(x) if x
-lesson 3  src/orchestration/pipeline.py:101      merge / struct                 cfg[key] = OmegaConf.merge(cfg[key], dict(kv.split("=", 1) f
-lesson 4  src/common/clearml_utils.py:138        get values out                 state = {k: _fmt(choices[k] if k in choices else OmegaConf.s
-lesson 4  src/common/clearml_utils.py:139        get values out                 if k in choices or not OmegaConf.is_config(OmegaConf.select(
-lesson 4  src/common/clearml_utils.py:148        get values out                 task.connect_configuration(OmegaConf.to_container(cfg, resol
-lesson 4  src/common/clearml_utils.py:151        get values out                 Reporter(task).params("Resolved", {k: v for k, v in flatten(
-lesson 4  src/training/metadata.py:64            get values out                 "config": OmegaConf.to_container(cfg, resolve=True),
-lesson 4  src/training/train.py:67               get values out                 OmegaConf.save(cfg, folder / "config.yaml", resolve=True)
-lesson 4  src/training/train.py:117              get values out                 OmegaConf.save(cfg, out_dir / "resolved_config.yaml", resolv
-lesson 5  src/common/clearml_utils.py:116        the Hydra app                  c, hc = cfg.clearml, HydraConfig.get()
-lesson 5  src/gates/domain_check.py:21           the Hydra app                  @hydra.main(config_path="../../conf", config_name="config",
+lesson 3  src/orchestration/pipeline.py:161      merge / struct                 cfg[section] = OmegaConf.merge(cfg[section], dict(kv.split("
+lesson 4  src/common/clearml_utils.py:187        get values out                 elif not OmegaConf.is_config(OmegaConf.select(cfg, key)):
+lesson 4  src/common/clearml_utils.py:188        get values out                 values[key] = _fmt(OmegaConf.select(cfg, key))
+lesson 4  src/common/clearml_utils.py:209        get values out                 final = OmegaConf.to_container(cfg, resolve=True)
+lesson 4  src/training/metadata.py:96            get values out                 "config": OmegaConf.to_container(cfg, resolve=True),
+lesson 4  src/training/train.py:103              get values out                 OmegaConf.save(cfg, folder / "config.yaml", resolve=True)
+lesson 4  src/training/train.py:297              get values out                 OmegaConf.save(cfg, out_dir / "resolved_config.yaml", resolv
+lesson 5  src/common/clearml_utils.py:223        the Hydra app                  c, hc = cfg.clearml, HydraConfig.get()
+lesson 5  src/gates/domain_check.py:21           the Hydra app                  @hydra.main(config_path="../../conf", config_name="config", 
 lesson 5  src/gates/domain_check.py:25           the Hydra app                  gate_production(cfg, task, Reporter(task), resolve_root(cfg)
-lesson 5  src/gates/label_check.py:20            the Hydra app                  @hydra.main(config_path="../../conf", config_name="config",
+lesson 5  src/gates/label_check.py:20            the Hydra app                  @hydra.main(config_path="../../conf", config_name="config", 
 lesson 5  src/gates/label_check.py:25            the Hydra app                  gate_preflight(cfg, task, Reporter(task), resolve_root(cfg),
-lesson 5  src/gates/leakage_check.py:56          the Hydra app                  @hydra.main(config_path="../../conf", config_name="config",
-lesson 5  src/gates/leakage_check.py:60          the Hydra app                  gate_leakage(cfg, task, Reporter(task), Path(HydraConfig.get
-lesson 5  src/gates/serve_gate.py:79             the Hydra app                  @hydra.main(config_path="../../conf", config_name="config",
+lesson 5  src/gates/leakage_check.py:59          the Hydra app                  @hydra.main(config_path="../../conf", config_name="config", 
+lesson 5  src/gates/leakage_check.py:63          the Hydra app                  gate_leakage(cfg, task, Reporter(task), Path(HydraConfig.get
+lesson 5  src/gates/serve_gate.py:79             the Hydra app                  @hydra.main(config_path="../../conf", config_name="config", 
 lesson 5  src/gates/serve_gate.py:83             the Hydra app                  out_dir = Path(HydraConfig.get().runtime.output_dir)
-lesson 5  src/training/metadata.py:65            the Hydra app                  "hydra_overrides": list(HydraConfig.get().overrides.task),
-lesson 5  src/training/train.py:110              the Hydra app                  @hydra.main(config_path="../../conf", config_name="config",
-lesson 5  src/training/train.py:112              the Hydra app                  out_dir = Path(HydraConfig.get().runtime.output_dir)
-lesson 5  src/training/train.py:125              the Hydra app                  offline.check_provenance(offline.config_dirs(HydraConfig.get
-lesson 8  src/common/clearml_utils.py:105        compose without the decorator  def recompose(hc: HydraConfig, tunables: dict[str, Any]) ->
-lesson 8  src/common/clearml_utils.py:108        compose without the decorator  return hydra.compose(config_name=hc.job.config_name,
-lesson 8  src/common/clearml_utils.py:145        compose without the decorator  cfg = recompose(hc, changed)
-lesson 8  src/export_onnx.py:40                  compose without the decorator  from hydra import compose, initialize_config_dir
-lesson 8  src/export_onnx.py:44                  compose without the decorator  return compose("config", overrides=overrides)
-lesson 8  src/export_onnx.py:45                  compose without the decorator  with initialize_config_dir(config_dir=str(Path(__file__).res
-lesson 8  src/export_onnx.py:46                  compose without the decorator  return compose("config", overrides=overrides)
-lesson 8  src/gates/production_shift.py:114      compose without the decorator  from hydra import compose, initialize_config_dir
-lesson 8  src/gates/production_shift.py:116      compose without the decorator  with initialize_config_dir(config_dir=str(Path(__file__).res
-lesson 8  src/gates/production_shift.py:117      compose without the decorator  cfg = compose("config", overrides=[f"data={data}", "clearml.
-lesson 9  src/model_factory.py:13                _target_ -> object             model = instantiate(cfg.model, _convert_="all")
+lesson 5  src/training/metadata.py:97            the Hydra app                  "hydra_overrides": list(HydraConfig.get().overrides.task),
+lesson 5  src/training/train.py:288              the Hydra app                  @hydra.main(config_path="../../conf", config_name="config", 
+lesson 5  src/training/train.py:290              the Hydra app                  out_dir = Path(HydraConfig.get().runtime.output_dir)
+lesson 5  src/training/train.py:305              the Hydra app                  offline.check_provenance(offline.config_dirs(HydraConfig.get
+lesson 8  src/common/clearml_utils.py:139        compose without the decorator  def recompose(hc: HydraConfig, tunables: dict[str, Any]) -> 
+lesson 8  src/common/clearml_utils.py:144        compose without the decorator  return hydra.compose(config_name=hc.job.config_name, overrid
+lesson 8  src/common/clearml_utils.py:201        compose without the decorator  cfg = recompose(hc, changed)
+lesson 8  src/export_onnx.py:59                  compose without the decorator  from hydra import compose, initialize_config_dir
+lesson 8  src/export_onnx.py:63                  compose without the decorator  return compose("config", overrides=overrides)
+lesson 8  src/export_onnx.py:64                  compose without the decorator  with initialize_config_dir(config_dir=str(Path(__file__).res
+lesson 8  src/export_onnx.py:65                  compose without the decorator  return compose("config", overrides=overrides)
+lesson 8  src/gates/production_shift.py:121      compose without the decorator  from hydra import compose, initialize_config_dir
+lesson 8  src/gates/production_shift.py:123      compose without the decorator  with initialize_config_dir(config_dir=str(Path(__file__).res
+lesson 8  src/gates/production_shift.py:124      compose without the decorator  return compose("config", overrides=[f"data={data}", "clearml
+lesson 9  src/model_factory.py:14                _target_ -> object             model = instantiate(cfg.model, _convert_="all")
 ```
 
-**How to read it:** 39 calls, and every one is a lesson you have run. Lessons 6 and 7 do not appear because they are
+**How to read it:** 37 calls, and every one is a lesson you have run. Lessons 6 and 7 do not appear because they are
 **YAML and command line**, not Python: they are in `conf/` (groups, defaults lists, `@package`) and in every command
 you type. The `hpo.py:121` line is a lesson 1 call (`OmegaConf.load(a.space)`, the HPO search space) at the end of a
 long line.
@@ -992,12 +990,12 @@ long line.
 | Line(s) | What happens | Lesson |
 |---|---|---|
 | `src/__init__.py:4` (on import) | register the `len` resolver | 2 |
-| `train.py:110` | `@hydra.main(config_path="../../conf")`: groups and defaults merged, your command line applied, struct on | 5, 6, 7, 3 |
-| `train.py:112` | the output folder from `HydraConfig.get()` | 5 |
-| `train.py:114` → `clearml_utils.py:135-145` | read `choices`, `select` / `is_config` the tunable keys, and `recompose` with what ClearML changed | 5, 4, 8 |
-| `train.py:117` | `OmegaConf.save(..., resolve=True)`: `resolved_config.yaml` | 4 |
-| `train.py:126` → `67` | `run_config/config.yaml`, the config that really ran | 4 |
-| `train.py:136` → `model_factory.py:13` | `instantiate(cfg.model)`: the Unet | 9 |
+| `train.py:288` | `@hydra.main(config_path="../../conf")`: groups and defaults merged, your command line applied, struct on | 5, 6, 7, 3 |
+| `train.py:290` | the output folder from `HydraConfig.get()` | 5 |
+| `train.py:294` → `clearml_utils.py:182-201` | read `choices`, `select` / `is_config` the tunable keys, and `recompose` with what ClearML changed | 5, 4, 8 |
+| `train.py:297` | `OmegaConf.save(..., resolve=True)`: `resolved_config.yaml` | 4 |
+| `train.py:306` → `67` | `run_config/config.yaml`, the config that really ran | 4 |
+| `train.py:315` → `model_factory.py:14` | `instantiate(cfg.model)`: the Unet | 9 |
 | everywhere | `cfg.train.batch_size`, `cfg.data.classes`, ... with `${...}` worked out when read | 1, 2 |
 
 **Check your understanding.** *A pipeline step runs `train.py` with no arguments, and its ClearML Overrides say

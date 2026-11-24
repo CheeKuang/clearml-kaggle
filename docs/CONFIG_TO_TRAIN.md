@@ -7,10 +7,10 @@
 ```text
 conf/config.yaml + conf/data/oem_road.yaml + ...      (YAML text files)
                 │
-                ▼  @hydra.main  (train.py:110)  reads the files + your command-line overrides
+                ▼  @hydra.main  (train.py:288)  reads the files + your command-line overrides
         cfg  ← ONE Python object holding the whole config
                 │
-                ▼  main(cfg)  (train.py:111), then 2 more layers on top (offline, ClearML)
+                ▼  main(cfg)  (train.py:289), then 2 more layers on top (offline, ClearML)
                 │
      ┌──────────┼──────────────┬──────────────────┐
      ▼          ▼              ▼                  ▼
@@ -60,15 +60,15 @@ The sections, in the order `train.py` uses them:
 
 | Section | What it decides | Read in |
 |---|---|---|
-| `seed` | the random seed (42) | train.py:116 |
-| `data` | folder, splits, class ids, ÷255 | tiles.py:19, train.py:133–134 |
-| `preflight` | data checks before training | train.py:128 |
-| `train` | epochs, batch size, workers, patience, AMP | train.py:132, 138–143 |
-| `model`, `pretrain` | which network, which starting weights | model_factory.py:13 |
-| `loss` | BCE and Dice weights | module.py:59 |
-| `optimizer` | AdamW, learning rate, weight decay | module.py:126–132 |
-| `augment` | flips, rotations, production look | tiles.py:91 |
-| `sweep`, `export` | after training: thresholds, ONNX | train.py:167, 173 |
+| `seed` | the random seed (42) | train.py:296 |
+| `data` | folder, splits, class ids, ÷255 | tiles.py:36, train.py:171–134 |
+| `preflight` | data checks before training | train.py:309 |
+| `train` | epochs, batch size, workers, patience, AMP | train.py:169, 138–143 |
+| `model`, `pretrain` | which network, which starting weights | model_factory.py:14 |
+| `loss` | BCE and Dice weights | module.py:91 |
+| `optimizer` | AdamW, learning rate, weight decay | module.py:173–132 |
+| `augment` | flips, rotations, production look | tiles.py:124 |
+| `sweep`, `export` | after training: thresholds, ONNX | train.py:225, 173 |
 | `clearml` | tracking, which keys are editable | clearml_utils.py (`init_clearml`) |
 | `serve` | the serve gate, a **separate** pipeline step | not read by train.py |
 
@@ -78,7 +78,7 @@ The sections, in the order `train.py` uses them:
 
 # 2. Step 1: the decorator builds `cfg`
 
-**File:** `src/training/train.py`, lines 110–111. **Runs:** first, before any of your code.
+**File:** `src/training/train.py`, lines 288–289. **Runs:** first, before any of your code.
 
 ```python
 @hydra.main(config_path="../../conf", config_name="config", version_base="1.3")
@@ -131,7 +131,7 @@ One level of indentation is one more dot.
 
 # 4. Step 3: `cfg` is passed down; each part reads its own section
 
-**The running example arrives.** `src/training/train.py`, line 140, inside `main`, after the DataLoaders are built:
+**The running example arrives.** `src/training/train.py`, line 186, inside `main`, after the DataLoaders are built:
 
 ```python
 trainer = L.Trainer(max_epochs=cfg.train.epochs, ...)      # → max_epochs=5
@@ -140,19 +140,19 @@ trainer = L.Trainer(max_epochs=cfg.train.epochs, ...)      # → max_epochs=5
 `cfg` itself is handed to the other parts, and each reads only its section:
 
 ```python
-# train.py:133   the dataset gets the whole cfg, reads cfg.data and cfg.augment
+# train.py:171   the dataset gets the whole cfg, reads cfg.data and cfg.augment
 TileDataset(root, cfg.data.splits.train, cfg, augment=True)
 
-# train.py:136   the Lightning module gets the whole cfg
+# train.py:315   the Lightning module gets the whole cfg
 module = SegModule(cfg)
 
-# module.py:126  inside SegModule.configure_optimizers
+# module.py:173  inside SegModule.configure_optimizers
 o = self.cfg.optimizer          # o.name = "AdamW", o.lr = 0.0003, o.weight_decay = 0.0001
 ```
 
 Two sections work differently from plain `cfg.x.y` reads.
 
-**`model:` is one function call (`_target_`).** `src/model_factory.py`, line 13:
+**`model:` is one function call (`_target_`).** `src/model_factory.py`, line 14:
 
 ```python
 model = instantiate(cfg.model, _convert_="all")
@@ -181,13 +181,13 @@ So `model.classes` follows the `data` group by itself; you never edit the `model
 
 **In layman's terms:** most cooks read one line off the ticket ("5 epochs"). The model cook is handed a whole pre-filled order form and just submits it.
 
-**Check your understanding.** *You run with `optimizer.lr=0.001`. Which file and line uses the 0.001?* **Answer:** `src/training/module.py`, line 132, in `configure_optimizers`, as `o.lr`.
+**Check your understanding.** *You run with `optimizer.lr=0.001`. Which file and line uses the 0.001?* **Answer:** `src/training/module.py`, line 178, in `configure_optimizers`, as `o.lr`.
 
 ---
 
 # 5. Step 4: `cfg` is finished in layers
 
-**File:** `src/training/train.py`, lines 113–114, the first lines of `main`:
+**File:** `src/training/train.py`, lines 293–294, the first lines of `main`:
 
 ```python
 cfg = offline.apply(cfg)          # layer 3: CHISEL_OFFLINE (local weights, ClearML off)
@@ -233,7 +233,7 @@ With `+` in front, Hydra adds the key (`epochz: 5` appears in the printed config
 | `epochs: 30`, `lr: 0.0003`, `batch_size: 8` | default, overridable | `conf/config.yaml` |
 | `arch: Unet`, road = id 4, `root: ./data/oem_416` | picked by group | `conf/architecture/`, `conf/data/` |
 | `model.classes: 1`, `task_name: Unet-resnet34` | computed when read | `${...}` interpolations |
-| the `len` resolver, `shuffle=True`, `drop_last=True` | hardcoded | `src/__init__.py:4`, `train.py:133` |
+| the `len` resolver, `shuffle=True`, `drop_last=True` | hardcoded | `src/__init__.py:4`, `train.py:171` |
 | tile count (7,867), data sha256 | from the data | measured at run time, not in the config |
 
 ---

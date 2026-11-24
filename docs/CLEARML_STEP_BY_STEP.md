@@ -187,7 +187,7 @@ meant to stop quick re-runs filling your project with junk.
 
 > **Correction.** Earlier in our conversation I said "run the same script twice and you get two Tasks". That is
 > wrong for the default settings: you get **one**, overwritten. Your project gets two because it passes
-> `reuse_last_task_id=False` (`src/common/clearml_utils.py:131-133`), so every training run keeps its own record.
+> `reuse_last_task_id=False` (`src/common/clearml_utils.py:172-174`), so every training run keeps its own record.
 
 ### In the web page
 
@@ -202,9 +202,9 @@ Projects → `learn-clearml` → `lesson 1: road run`:
 
 | | Lesson 1 | Your code |
 |---|---|---|
-| Create the record | `Task.init(project_name, task_name)` | `src/common/clearml_utils.py:131-133`, with `task_type=training`, `tags`, `output_uri`, `reuse_last_task_id=False` |
-| Packages the library cannot guess | — | `Task.add_requirements(...)` before `Task.init` (lines 122-127) |
-| Warn about untracked files | — | lines 117-119: the same trap you just saw in "diff mentions lesson_1: False" |
+| Create the record | `Task.init(project_name, task_name)` | `src/common/clearml_utils.py:172-174`, with `task_type=training`, `tags`, `output_uri`, `reuse_last_task_id=False` |
+| Packages the library cannot guess | — | `Task.add_requirements(...)` before `Task.init` (`_declare_packages`, lines 159-165) |
+| Warn about untracked files | — | lines 153-155: the same trap you just saw in "diff mentions lesson_1: False" |
 
 **Why record the commit, not the file?** A commit is an exact, permanent version of every file in the repo. Copying
 one file would miss the modules it imports (`src/data/tiles.py` imports from `src/common/offline.py`, and so on).
@@ -307,9 +307,9 @@ appears under *Summary* at the top. ClearML's own example: `images/clearml_ss/we
 
 | | Lesson 2 | Your code |
 |---|---|---|
-| One point per epoch | `logger.report_scalar("val", "iou", iou, epoch)` | `src/training/logger.py:35`: Lightning calls it for every `self.log("val/iou", ...)`; the key `"val/iou"` is split into title `val`, series `iou` |
-| One final number | `report_single_value("best_val_iou", ...)` | `Reporter.single` (`src/common/clearml_utils.py:51-53`), used by `train.py:164` (`best_val_iou`) and the sweep (`sweep_best_threshold`) |
-| A table, a histogram, a picture | — | `Reporter.table` (sweep table), `Reporter.histogram` (label balance), `report_image` (the red/green overlay, `logger.py:38-39`) |
+| One point per epoch | `logger.report_scalar("val", "iou", iou, epoch)` | `src/training/logger.py:45-47`: Lightning calls it for every `self.log("val/iou", ...)`; the key `"val/iou"` is split into title `val`, series `iou` |
+| One final number | `report_single_value("best_val_iou", ...)` | `Reporter.single` (`src/common/clearml_utils.py:79-82`), used by `train.py:330` (`best_val_iou`) and the sweep (`sweep_best_threshold`) |
+| A table, a histogram, a picture | — | `Reporter.table` (sweep table), `Reporter.histogram` (label balance), `report_image` (the red/green overlay, `logger.py:50-51`) |
 
 **Why not just print the numbers?** A print is one line of text in one run. A scalar is data: you can chart it,
 compare it across 20 runs in *Compare*, sort the experiments table by it, and an HPO job can read it as its goal.
@@ -402,7 +402,7 @@ same section with `epochs = 2`, and on a draft the values are **editable** (that
 Your code connects a dict too, under the name **`Overrides`**, then rebuilds the Hydra config from what comes back:
 
 ```python
-# src/common/clearml_utils.py:138-146 (inside init_clearml, right after Task.init)
+# src/common/clearml_utils.py:177-202 (inside init_clearml, right after Task.init)
 state = {k: _fmt(...) for k in c.tunable ...}                 # the keys of clearml.tunable in conf/config.yaml
 original = dict(state)
 tunables = {k: _fmt(v) for k, v in task.connect(state, name="Overrides").items()}   # lesson 3, exactly
@@ -411,7 +411,7 @@ if changed := {k: v for k, v in tunables.items() if v != original.get(k)}:
 ```
 
 The pipeline is the one doing `set_parameter`: `Overrides/data = oem_road` on the `train_road` clone
-(`src/orchestration/pipeline.py:25-28`). `PIPELINE_START_TO_END.md` Stage E explains why only **changed** keys are
+(`src/orchestration/pipeline.py:51-60`). `PIPELINE_START_TO_END.md` Stage E explains why only **changed** keys are
 applied.
 
 **Why `connect` and not "read the settings from a file"?** A file belongs to a commit; editing it means a new commit
@@ -424,7 +424,7 @@ Answer: **no**, `5`. The edit is on the clone, and you ran the original script l
 
 **Break it:** in the web page, open the clone `d0fe...` and set `epochs` to `abc`. Then read it back with a two-line
 script (`Task.get_task(task_id=...).get_parameter("Settings/epochs")`). Expect the text `abc`: the server stores
-parameters as **text** and checks nothing. Your code's `_fmt` and `_quote` (`clearml_utils.py:89-102`) exist because of
+parameters as **text** and checks nothing. Your code's `_fmt` and `_quote` (`clearml_utils.py:122-136`) exist because of
 that.
 
 ---
@@ -515,9 +515,9 @@ JSON).
 
 | | Lesson 4 | Your code |
 |---|---|---|
-| Upload | `upload_artifact("onnx_meta", path)` | `upload()` in `src/training/train.py:72-75`: `onnx`, `onnx_shrunk`, `onnx_meta`, `best_checkpoint`, `metadata`, `run_config` |
+| Upload | `upload_artifact("onnx_meta", path)` | `upload()` in `src/training/train.py:69-74`: `onnx`, `onnx_shrunk`, `onnx_meta`, `best_checkpoint`, `metadata`, `run_config` |
 | Fetch from another Task | `Task.get_task(id).artifacts[...].get_local_copy()` | `serve_gate_post` fetches every `train_<class>`'s `onnx_shrunk` + `onnx_meta`: `src/gates/serve_gate.py:60-61` |
-| Fetch by URL | — | `train.resume_from` / `init_from`: `StorageManager.get_local_copy(url)` (`train.py:43, 160`) |
+| Fetch by URL | — | `train.resume_from` / `init_from`: `StorageManager.get_local_copy(url)` (`train.py:65, 160`) |
 
 **Why artifacts and not "copy the file to a shared folder"?** The artifact is tied to the Task that made it: its
 commit, settings and scores. A file in a folder has no history. That link is what lets the sidecar's `task_id` point
@@ -638,7 +638,7 @@ still the same files: 6
 | | Lesson 5 | Your code |
 |---|---|---|
 | Create, upload, freeze | the 4 calls | `src/data/upload.py:29-34`, identical, plus `--parent` for a new version |
-| Get by id | `Dataset.get(id).get_local_copy()` | `resolve_root` in `src/data/tiles.py:26-29` (every train and gate step) |
+| Get by id | `Dataset.get(id).get_local_copy()` | `resolve_root` in `src/data/tiles.py:46-49` (every train and gate step) |
 | List files only | `list_files()` | `dataset_files` in `src/data/scenes.py:42-46` (the leakage gate) |
 | Where the id comes from | `sys.argv[1]` | `--param data.clearml_dataset_id=<id>` when launching the pipeline |
 
@@ -810,7 +810,7 @@ Settings/epochs on the clone: 2 | status: completed
 | Base Task | `Task.create(..., force_single_script_file=True)` | run `python -m src.training.train` once, no arguments, after pushing (`GUIDE.md` 2.4) |
 | Clone + edit + enqueue | `Task.clone`, `set_parameter`, `Task.enqueue` | the pipeline does it for every step (`PipelineController.add_step`, lesson 7) |
 | Agent | on your Mac, queue `learn` | on Kaggle, queue `kaggle` (`kaggle/start_agent.py`) |
-| "Send *this* run to a queue" | — | `clearml.execute_remotely=true`: `task.execute_remotely(queue_name=...)` (`clearml_utils.py:156-157`) |
+| "Send *this* run to a queue" | — | `clearml.execute_remotely=true`: `task.execute_remotely(queue_name=...)` (`clearml_utils.py:232-233`) |
 
 **Why an agent and not "ssh into Kaggle and run the script"?** The Task already holds everything needed to recreate
 the run (code version, packages, settings). Any machine running an agent can do the work, and many runs can wait in
@@ -996,12 +996,12 @@ pipeline run 8617ebe2  status: failed
 
 | | Lesson 7 | Your code |
 |---|---|---|
-| The controller | `PipelineController(name, project, version)` | `src/orchestration/pipeline.py:70` |
-| One step | `add_step(name, base_task_id, parents, execution_queue, parameter_override)` | `pipeline.py:73`, the arguments built by `plan()` (lines 31-52) |
+| The controller | `PipelineController(name, project, version)` | `src/orchestration/pipeline.py:118` |
+| One step | `add_step(name, base_task_id, parents, execution_queue, parameter_override)` | `pipeline.py:121`, the arguments built by `plan()` (lines 63-95) |
 | The order | `parents=["gate"]` | every `train_<class>` has the 4 gates as parents; `serve_gate_post` has all trains |
-| The gate's "no" | `sys.exit(2)` | `fail_gate` (`clearml_utils.py:81-86`): `task.mark_failed(...)` with a readable reason, then `sys.exit(2)` |
-| Start | `start_locally()` (controller here, steps on a queue) | `--local` → `pipe.start_locally(...)`; otherwise `pipe.start(queue="services")` (`pipeline.py:124-127`) |
-| Base Tasks | `Task.create` every run (simple, for the lesson) | registered **once**, found by name, the newest by creation time (`newest_base_task_id`, lines 55-64) |
+| The gate's "no" | `sys.exit(2)` | `fail_gate` (`clearml_utils.py:110-115`): `task.mark_failed(...)` with a readable reason, then `sys.exit(2)` |
+| Start | `start_locally()` (controller here, steps on a queue) | `--local` → `pipe.start_locally(...)`; otherwise `pipe.start(queue="services")` (`pipeline.py:209-212`) |
+| Base Tasks | `Task.create` every run (simple, for the lesson) | registered **once**, found by name, the newest by creation time (`newest_base_task_id`, lines 102-111) |
 
 **Why exit code 2 and not "raise an exception"?** Any non-zero exit fails the step. Your project uses **2**
 specifically so you can tell "a gate said no" (2) from "the code crashed" (1, a Python traceback) in the step's
@@ -1033,56 +1033,55 @@ LESSONS = [                                   # (pattern in the code, lesson num
     (r"\.connect\(|connect_configuration\(|update_parameters\(", 3, "settings"),
     (r"upload_artifact\(|\.artifacts\[|StorageManager", 4, "files"),
     (r"ClearMLDataset\.get\(|Dataset\.create\(|Dataset\.get\(|list_files\(", 5, "data"),
-    (r"PipelineController\(|add_step\(|mark_failed\(|sys\.exit\(2\)|Task\.get_tasks\(", 7, "pipelines and gates"),
+    (r"PipelineController\(|add_step\(|mark_failed\(|sys\.exit\(|Task\.get_tasks\(", 7, "pipelines and gates"),
 ]
 ```
 
 Run: `.venv/bin/python docs/learn_clearml/lesson_8_map.py | sort -k1,2 -s`
 
-### Output *(run here: 31 lines)*
+### Output *(run here, after the readability pass: 30 lines)*
 
 ```
-lesson 1  src/common/clearml_utils.py:131  record a run             task = Task.init(project_name=c.project, task_name=c.task_name, task_t
-lesson 2  src/common/clearml_utils.py:44   send numbers / pictures  self.logger = task.get_logger() if task is not None else None
-lesson 2  src/common/clearml_utils.py:48   send numbers / pictures  self.logger.report_scalar(title, series, float(value), iteration)
-lesson 2  src/common/clearml_utils.py:53   send numbers / pictures  self.logger.report_single_value(name, float(value))
-lesson 2  src/common/clearml_utils.py:57   send numbers / pictures  self.logger.report_histogram(title, series, values=values, iteration=i
-lesson 2  src/common/clearml_utils.py:61   send numbers / pictures  self.logger.report_table(title, series, iteration=iteration, table_plo
-lesson 2  src/training/logger.py:11   send numbers / pictures  self._task, self._log = task, task.get_logger()
-lesson 2  src/training/logger.py:35   send numbers / pictures  self._log.report_scalar(title if series else "metrics", series or key,
-lesson 2  src/training/logger.py:38   send numbers / pictures  def report_image(self, title, series, image, iteration):
-lesson 2  src/training/logger.py:39   send numbers / pictures  self._log.report_image(title, series, iteration=iteration, image=image
-lesson 3  src/common/clearml_utils.py:67   settings                 self.task.update_parameters({f"{section}/{k}": _fmt(v) for k, v in val
-lesson 3  src/common/clearml_utils.py:141  settings                 tunables = {k: _fmt(v) for k, v in task.connect(state, name="Overrides
-lesson 3  src/common/clearml_utils.py:148  settings                 task.connect_configuration(OmegaConf.to_container(cfg, resolve=True),
-lesson 4  src/training/train.py:42   files                    from clearml import StorageManager
-lesson 4  src/training/train.py:43   files                    src = StorageManager.get_local_copy(str(src))
-lesson 4  src/training/train.py:75   files                    task.upload_artifact(name, artifact_object=str(obj))
-lesson 4  src/training/train.py:159  files                    from clearml import StorageManager
-lesson 4  src/training/train.py:160  files                    resume = StorageManager.get_local_copy(str(resume))
+lesson 1  src/common/clearml_utils.py:172  record a run             return Task.init(project_name=c.project, task_name=c.task_name, task_t
+lesson 2  src/common/clearml_utils.py:71   send numbers / pictures  self.logger = task.get_logger() if task is not None else None
+lesson 2  src/common/clearml_utils.py:76   send numbers / pictures  self.logger.report_scalar(title, series, float(value), iteration)
+lesson 2  src/common/clearml_utils.py:82   send numbers / pictures  self.logger.report_single_value(name, float(value))
+lesson 2  src/common/clearml_utils.py:86   send numbers / pictures  self.logger.report_histogram(title, series, values=values, iteration=i
+lesson 2  src/common/clearml_utils.py:90   send numbers / pictures  self.logger.report_table(title, series, iteration=iteration, table_plo
+lesson 2  src/training/logger.py:19   send numbers / pictures  self._task, self._log = task, task.get_logger()
+lesson 2  src/training/logger.py:45   send numbers / pictures  self._log.report_scalar(title, series, float(value), epoch)
+lesson 2  src/training/logger.py:47   send numbers / pictures  self._log.report_scalar(UNGROUPED_TITLE, key, float(value), epoch)
+lesson 2  src/training/logger.py:50   send numbers / pictures  def report_image(self, title, series, image, iteration):
+lesson 2  src/training/logger.py:51   send numbers / pictures  self._log.report_image(title, series, iteration=iteration, image=image
+lesson 3  src/common/clearml_utils.py:96   settings                 self.task.update_parameters({f"{section}/{key}": _fmt(value) for key, 
+lesson 3  src/common/clearml_utils.py:197  settings                 returned = {key: _fmt(value) for key, value in task.connect(current, n
+lesson 3  src/common/clearml_utils.py:210  settings                 task.connect_configuration(final, name="resolved_config",
+lesson 4  src/training/train.py:63   files                    from clearml import StorageManager
+lesson 4  src/training/train.py:65   files                    return StorageManager.get_local_copy(str(path_or_url))
+lesson 4  src/training/train.py:74   files                    task.upload_artifact(name, artifact_object=str(path))
 lesson 4  src/gates/serve_gate.py:60   files                    shutil.copy(t.artifacts[onnx].get_local_copy(), workdir / f"{cls}.onnx
 lesson 4  src/gates/serve_gate.py:61   files                    shutil.copy(t.artifacts["onnx_meta"].get_local_copy(), workdir / f"{cl
 lesson 4  src/gates/serve_gate.py:102  files                    task.upload_artifact("serve_gate", artifact_object=res)
-lesson 5  src/data/tiles.py:29   data                     return Path(ClearMLDataset.get(dataset_id=ds_id).get_local_copy())
+lesson 5  src/data/tiles.py:49   data                     return Path(ClearMLDataset.get(dataset_id=dataset_id).get_local_copy()
 lesson 5  src/data/upload.py:29   data                     dataset = Dataset.create(dataset_project=a.project, dataset_name=a.nam
 lesson 5  src/data/scenes.py:46   data                     return list(Dataset.get(dataset_id=dataset_id).list_files())
-lesson 6  src/common/clearml_utils.py:157  send this run to a queue task.execute_remotely(queue_name=c.queue, clone=c.clone_on_remote, exi
-lesson 7  src/common/clearml_utils.py:84   pipelines and gates      task.mark_failed(status_reason=reason, status_message=message[:500])
-lesson 7  src/common/clearml_utils.py:86   pipelines and gates      sys.exit(2)
-lesson 7  src/orchestration/pipeline.py:62   pipelines and gates      if not (tasks := Task.get_tasks(project_name=project, task_name=f"^{na
-lesson 7  src/orchestration/pipeline.py:70   pipelines and gates      pipe = PipelineController(name=c.name, project=c.project, version=c.ve
-lesson 7  src/orchestration/pipeline.py:73   pipelines and gates      pipe.add_step(**step, base_task_id=newest_base_task_id(project, name))
+lesson 6  src/common/clearml_utils.py:233  send this run to a queue task.execute_remotely(queue_name=c.queue, clone=c.clone_on_remote, exi
+lesson 7  src/common/clearml_utils.py:113  pipelines and gates      task.mark_failed(status_reason=reason, status_message=message[:STATUS_
+lesson 7  src/common/clearml_utils.py:115  pipelines and gates      sys.exit(GATE_FAILED_EXIT_CODE)
+lesson 7  src/orchestration/pipeline.py:109  pipelines and gates      if not (tasks := Task.get_tasks(project_name=project, task_name=f"^{na
+lesson 7  src/orchestration/pipeline.py:118  pipelines and gates      pipe = PipelineController(name=c.name, project=c.project, version=c.ve
+lesson 7  src/orchestration/pipeline.py:121  pipelines and gates      pipe.add_step(**step, base_task_id=newest_base_task_id(project, name))
 lesson 7  src/gates/serve_gate.py:53   pipelines and gates      for t in Task.get_tasks(tags=[tag], task_filter={"page_size": 50}):
 ```
 
-**How to read it:** 31 ClearML calls in your project, and every one is a lesson you have now run.
+**How to read it:** 30 ClearML calls in your project, and every one is a lesson you have now run.
 
-- **Lesson 2 is the biggest group (10):** your code wraps the logger twice. `Reporter` (`clearml_utils.py:39-67`) is
+- **Lesson 2 is the biggest group (10):** your code wraps the logger twice. `Reporter` (`clearml_utils.py:65-96`) is
   for your own numbers (sweep, gates) and does nothing when ClearML is off; `ClearMLLogger` (`logger.py`) plugs the
   same calls into Lightning, so `self.log("val/iou", ...)` in `module.py` ends up as `report_scalar("val", "iou")`.
 - **Lesson 3 has two calls you have not seen:** `connect_configuration` stores the whole final config as one block
   (Configuration → `resolved_config`), and `update_parameters` writes display-only sections (`Resolved`, `Run`).
-  Neither is read back, so neither changes a run; only `Overrides` (the `connect` on line 141) does.
+  Neither is read back, so neither changes a run; only `Overrides` (the `connect` on line 197) does.
 - **Lesson 6 appears only once**, and only behind a config flag (`clearml.execute_remotely`): in the pipeline the
   agent already runs the step, so the code never needs to send itself anywhere.
 
@@ -1090,19 +1089,19 @@ lesson 7  src/gates/serve_gate.py:53   pipelines and gates      for t in Task.ge
 
 | Line(s) | What happens | Lesson |
 |---|---|---|
-| `train.py:114` → `clearml_utils.py:131` | `Task.init`: the run is recorded (new Task on your Mac; the existing clone on an agent) | 1 |
-| `clearml_utils.py:141-146` | `connect` the `Overrides`; on an agent, the pipeline's edits come back and Hydra is recomposed | 3 |
-| `train.py:119` → `tiles.py:29` | `Dataset.get(id).get_local_copy()`: the data | 5 |
-| `train.py:127` | `upload_artifact`: `resolved_config`, `hydra_snapshot`, `run_config` | 4 |
-| `train.py:142, 162` | Lightning trains; `ClearMLLogger` sends every `val/*` and `train/*` curve | 2 |
-| `train.py:164, 171` | `report_single_value`: `best_val_iou`, `sweep_best_*` | 2 |
-| `train.py:106, 180` | `upload_artifact`: `onnx`, `onnx_shrunk`, `onnx_meta`, `best_checkpoint`, `metadata` | 4 |
+| `train.py:294` → `clearml_utils.py:172` | `Task.init`: the run is recorded (new Task on your Mac; the existing clone on an agent) | 1 |
+| `clearml_utils.py:197-202` | `connect` the `Overrides`; on an agent, the pipeline's edits come back and Hydra is recomposed | 3 |
+| `train.py:300` → `tiles.py:49` | `Dataset.get(id).get_local_copy()`: the data | 5 |
+| `train.py:307` | `upload_artifact`: `resolved_config`, `hydra_snapshot`, `run_config` | 4 |
+| `train.py:188, 162` | Lightning trains; `ClearMLLogger` sends every `val/*` and `train/*` curve | 2 |
+| `train.py:330, 171` | `report_single_value`: `best_val_iou`, `sweep_best_*` | 2 |
+| `train.py:280, 180` | `upload_artifact`: `onnx`, `onnx_shrunk`, `onnx_meta`, `best_checkpoint`, `metadata` | 4 |
 | a gate's `fail_gate` | `mark_failed` + `sys.exit(2)`: the pipeline stops | 7 |
-| `pipeline.py:70-73` | the steps, clones of base Tasks, sent to the queue `kaggle` | 6, 7 |
+| `pipeline.py:118-121` | the steps, clones of base Tasks, sent to the queue `kaggle` | 6, 7 |
 
 **Check your understanding.** *Without looking: which single line of `clearml_utils.py` is the reason a pipeline
 can train road with `data=oem_road` when the base Task was registered with `data=loveda`?*
-Answer: line 141, `task.connect(state, name="Overrides")` (lesson 3), with lines 144-145 recomposing Hydra from what
+Answer: line 197, `task.connect(current, name="Overrides")` (lesson 3), with lines 200-201 recomposing Hydra from what
 it returned.
 
 ---

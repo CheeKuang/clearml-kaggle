@@ -952,49 +952,24 @@ in `conf/data/<class>.yaml` (1 for a per-class model, 4 for `data=loveda`), and 
 
 ## 6.2 ClearML <-> Hydra: how a run gets its settings (`init_clearml`)
 
-`src/common/clearml_utils.py`, lines 111 to 152:
+`src/common/clearml_utils.py`, lines 218 to 234:
 
 ```python
 def init_clearml(cfg: DictConfig) -> tuple[Any | None, DictConfig]:
-    """Task.init -> connect the tunable keys as "Overrides" -> recompose with remote edits. (None, cfg) when off."""
+    """Create the ClearML Task and return (task, final config). Returns (None, cfg) when ClearML is off
+    (clearml.enabled=false, or clearml not installed). The six steps are described at the top of this file."""
     if not cfg.clearml.enabled or Task is None:
         return None, cfg
     c, hc = cfg.clearml, HydraConfig.get()
-    if untracked := git_state()["untracked"]:
-        print(f"[clearml] WARNING: {len(untracked)} file(s) under src/ or conf/ are not in git, so a remote run of this "
-              f"Task will not have them (commit and push first): {untracked[:10]}", flush=True)
 
-    # Before Task.init. The agent installs exactly the versions recorded here, so an offline image must match them.
-    for pkg in FORCED_REQUIREMENTS:
-        Task.add_requirements(pkg)
-    # torch.onnx.export imports onnx; onnx >= 1.19 needs protobuf 6 and will not load next to Kaggle's system
-    # protobuf 5 (its `google.*` namespace wins over a venv copy). onnx < 1.19 has no such check.
-    Task.add_requirements("onnx", "<1.19")
-    Task.add_requirements("protobuf", "<6")
+    _warn_about_untracked_files()
+    _declare_packages()
+    task = _start_task(c)
+    cfg = _apply_remote_overrides(task, cfg, hc)
+    _record_final_config(task, cfg)
 
-    task = Task.init(project_name=c.project, task_name=c.task_name, task_type=Task.TaskTypes.training,
-                     tags=list(c.tags), reuse_last_task_id=False, output_uri=c.output_uri,
-                     auto_connect_frameworks={"hydra": False})            # Hydra is handled below (one authority)
-
-    choices = hc.runtime.choices                                          # config groups use the chosen option name
-    state = {k: _fmt(choices[k] if k in choices else OmegaConf.select(cfg, k)) for k in c.tunable}
-    original = dict(state)
-    tunables = {k: _fmt(v) for k, v in task.connect(state, name="Overrides").items()}
-    # Only the values the clone CHANGED: a clone inherits the base task's value of every key, so re-applying an
-    # unchanged loss.bce_weight=0.5 after loss=road would override road.yaml's own weight.
-    if changed := {k: v for k, v in tunables.items() if v != original.get(k)}:
-        cfg = recompose(hc, changed)
-        print(f"[clearml] config recomposed with remote overrides: {changed}")
-
-    task.connect_configuration(OmegaConf.to_container(cfg, resolve=True), name="resolved_config",
-                               description="Final Hydra config after overrides", ignore_remote_overrides=True)
-    # the same final config, one field per value: columns in the experiments table, side by side in Compare
-    Reporter(task).params("Resolved", {k: v for k, v in flatten(OmegaConf.to_container(cfg, resolve=True)).items()
-                                       if not k.startswith("clearml.")})
-    task.connect_label_enumeration({"background": 0, **{n: i + 1 for i, n in enumerate(class_names(cfg.data))}})
-    task.add_tags([str(cfg.model.arch), str(cfg.model.encoder_name), str(cfg.pretrain.source)])
-
-    if c.execute_remotely:                     # send this run to an agent queue (an agent runs an existing clone)
+    # Step 6: send this run to an agent queue instead of running it here (an agent runs an existing clone)
+    if c.execute_remotely:
         task.execute_remotely(queue_name=c.queue, clone=c.clone_on_remote, exit_process=True)
     return task, cfg
 ```
@@ -1009,47 +984,50 @@ Every task script calls this first. Step by step:
    `protobuf<6` pins that keep ONNX export working next to Kaggle's system protobuf 5.
 3. **`Task.init`** creates a new task every time (`reuse_last_task_id=False`), with Hydra's automatic logging off,
    because Hydra stays the only place settings come from.
-4. **`state`**: the current value of every key in `clearml.tunable`, as text. For a config group such as `data`, the
-   value is the chosen file name (`road`), not its contents.
-5. **`task.connect(state, name="Overrides")`**: on your computer it gives the same values back; on an agent it gives
-   the values the UI or the pipeline wrote into the clone. The code compares against a copy (`original`) because
-   `connect()` changes the dict it is given.
-6. **Different?** Then `recompose` builds the Hydra config again with those values (next excerpt).
-7. The final config is stored on the task (`connect_configuration`), plus the class names and tags.
+4. **`_tunable_values`**: the current value of every key in `clearml.tunable`, as text. For a config group such as
+   `data`, the value is the chosen file name (`road`), not its contents.
+5. **`task.connect(current, name="Overrides")`** (in `_apply_remote_overrides`): on your computer it gives the same
+   values back; on an agent it gives the values the UI or the pipeline wrote into the clone. The code compares against
+   a copy (`before`) because `connect()` changes the dict it is given.
+6. **Different?** Then `recompose` builds the Hydra config again with only the changed values (next excerpt).
+7. `_record_final_config` stores the final config on the task (`connect_configuration`), plus the class names and
+   tags.
 8. Only if you asked for it: `execute_remotely` sends this run to a queue.
 
 ## 6.3 Turning ClearML values back into Hydra overrides (`_fmt`, `_quote`, `recompose`)
 
-`src/common/clearml_utils.py`, lines 88 to 94:
+`src/common/clearml_utils.py`, lines 122 to 129:
 
 ```python
-def _fmt(v: Any) -> str:
-    """Value -> the text of a Hydra override (`key=<this>`); also the canonical form for comparisons."""
-    if isinstance(v, bool):
-        return "true" if v else "false"
-    if v is None or v in ("None", ""):
+def _fmt(value: Any) -> str:
+    """A value as the text of a Hydra override (`key=<this>`); also the one form used to compare values.
+    True -> "true", None / "None" / "" -> "null" (ClearML stores None both ways), anything else -> str()."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None or value in ("None", ""):
         return "null"
-    return str(v)
+    return str(value)
 ```
 
-`src/common/clearml_utils.py`, lines 97 to 101:
+`src/common/clearml_utils.py`, lines 132 to 136:
 
 ```python
 def _quote(text: str) -> str:
-    """Hydra override values containing = , : [ ] { } ( ) quotes or spaces must be quoted."""
-    if not re.search(r"[=,:\[\]{}()\s'\"\\]", text):
+    """Quote an override value when Hydra needs it: values with = , : [ ] { } ( ) quotes or spaces."""
+    if not NEEDS_QUOTES.search(text):
         return text
     return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
 ```
 
-`src/common/clearml_utils.py`, lines 104 to 108:
+`src/common/clearml_utils.py`, lines 139 to 144:
 
 ```python
 def recompose(hc: HydraConfig, tunables: dict[str, Any]) -> DictConfig:
-    """Original CLI overrides (minus the tunable keys) + the tunable values, so the edited values win."""
-    cli = [o for o in hc.overrides.task if o.lstrip("+~").split("=")[0] not in tunables]
-    return hydra.compose(config_name=hc.job.config_name,
-                         overrides=cli + [f"{k}={_quote(_fmt(v))}" for k, v in tunables.items()])
+    """Build the config again: the run's original command line, minus the tunable keys, plus `key=value` for each
+    tunable key. The edited values come last, so they win."""
+    original_overrides = [o for o in hc.overrides.task if o.lstrip("+~").split("=")[0] not in tunables]
+    edited_overrides = [f"{key}={_quote(_fmt(value))}" for key, value in tunables.items()]
+    return hydra.compose(config_name=hc.job.config_name, overrides=original_overrides + edited_overrides)
 ```
 
 **What it does.**
@@ -1063,15 +1041,15 @@ def recompose(hc: HydraConfig, tunables: dict[str, Any]) -> DictConfig:
 
 ## 6.4 Failing a gate (`fail_gate`)
 
-`src/common/clearml_utils.py`, lines 80 to 85:
+`src/common/clearml_utils.py`, lines 110 to 115:
 
 ```python
 def fail_gate(task, reason: str, message: str):
     """A gate was violated: mark the Task failed (so a pipeline stops) and exit with code 2."""
     if task:
-        task.mark_failed(status_reason=reason, status_message=message[:500])
+        task.mark_failed(status_reason=reason, status_message=message[:STATUS_MESSAGE_LIMIT])
     print(f"{reason.upper().replace('_', ' ')} FAILED: {message}")
-    sys.exit(2)
+    sys.exit(GATE_FAILED_EXIT_CODE)
 ```
 
 **What it does.**
@@ -1082,45 +1060,57 @@ step that exits non-zero fails, and ClearML never creates the steps after it.
 
 ## 6.5 The dataset: where the data comes from and what a sample is (`src/data/tiles.py`)
 
-`src/data/tiles.py`, lines 19 to 25:
+`src/data/tiles.py`, lines 36 to 50:
 
 ```python
 def resolve_root(cfg) -> Path:
-    """data.root, or a cached download of the ClearML Dataset data.clearml_dataset_id (~2.25 GiB, ~20 s on Kaggle)."""
-    if ds_id := cfg.data.get("clearml_dataset_id"):
+    """The folder that holds <split>/images and <split>/masks.
+
+    data.clearml_dataset_id set: a cached download of that ClearML Dataset (~2.25 GiB, ~20 s on Kaggle).
+    With CHISEL_OFFLINE set: a local copy instead (src/common/offline.py: <CHISEL_DATA>/<id>/).
+    Otherwise: data.root as it is."""
+    from ..common import offline
+
+    if offline.mode():
+        return offline.local_dataset(cfg.data.get("clearml_dataset_id"), cfg.data.get("root"))
+    if dataset_id := cfg.data.get("clearml_dataset_id"):
         from clearml import Dataset as ClearMLDataset
 
-        return Path(ClearMLDataset.get(dataset_id=ds_id).get_local_copy())
+        return Path(ClearMLDataset.get(dataset_id=dataset_id).get_local_copy())
     return Path(cfg.data.root)
 ```
 
-`src/data/tiles.py`, lines 78 to 82:
+`src/data/tiles.py`, lines 132 to 140:
 
 ```python
     def image(self, i) -> np.ndarray:
+        """(bands, H, W) float32: the first data.in_channels bands, divided by data.divide_by (255: values 0..1),
+        then (only if data.mean is set) normalised with data.mean / data.std."""
         x = _read(self.imgs[i], self.c.in_channels).astype(np.float32) / float(self.c.divide_by)
         if self.c.mean is not None:
-            x = (x - np.asarray(self.c.mean, np.float32)[:, None, None]) / np.asarray(self.c.std, np.float32)[:, None, None]
+            mean = np.asarray(self.c.mean, np.float32)[:, None, None]
+            std = np.asarray(self.c.std, np.float32)[:, None, None]
+            x = (x - mean) / std
         return x
 ```
 
-`src/data/tiles.py`, lines 84 to 89:
+`src/data/tiles.py`, lines 142 to 147:
 
 ```python
     def mask(self, i) -> np.ndarray:
-        """(C, H, W) float32, one binary channel per class."""
-        m = _read(self.mask_dir / self.imgs[i].name)[0]
+        """(classes, H, W) float32, one binary channel per class."""
+        ids = _read(self.mask_dir / self.imgs[i].name)[0]
         if self.c.get("classes"):
-            return np.stack([np.isin(m, list(ids)) for ids in self.c.classes.values()]).astype(np.float32)
-        return (m > 0)[None].astype(np.float32)
+            return np.stack([np.isin(ids, list(class_ids)) for class_ids in self.c.classes.values()]).astype(np.float32)
+        return (ids > 0)[None].astype(np.float32)
 ```
 
-`src/data/tiles.py`, lines 91 to 93:
+`src/data/tiles.py`, lines 149 to 151:
 
 ```python
     def __getitem__(self, i):
-        x, y = torch.from_numpy(self.image(i)), torch.from_numpy(self.mask(i))
-        return self.transform(x, y) if self.transform else (x, y)
+        image, mask = torch.from_numpy(self.image(i)), torch.from_numpy(self.mask(i))
+        return self.transform(image, mask) if self.transform else (image, mask)
 ```
 
 **What it does.**
@@ -1135,72 +1125,65 @@ def resolve_root(cfg) -> Path:
 
 ## 6.6 One training run, top to bottom (`src/training/train.py`)
 
-`src/training/train.py`, lines 73 to 139:
+`src/training/train.py`, lines 288 to 347:
 
 ```python
 @hydra.main(config_path="../../conf", config_name="config", version_base="1.3")
 def main(cfg: DictConfig):
     out_dir = Path(HydraConfig.get().runtime.output_dir)
-    task, cfg = init_clearml(cfg)
+
+    # 1. The final config: Hydra's (cfg), then CHISEL_OFFLINE, then what a ClearML clone changed in "Overrides".
+    cfg = offline.apply(cfg)
+    task, cfg = init_clearml(cfg)                      # task is None when ClearML is off
     reporter = Reporter(task)
     L.seed_everything(cfg.seed, workers=True)
     OmegaConf.save(cfg, out_dir / "resolved_config.yaml", resolve=True)
-    upload(task, resolved_config=out_dir / "resolved_config.yaml", hydra_snapshot=out_dir / ".hydra")
 
-    root = resolve_root(cfg)
+    # 2. The data, and a record of exactly which files and which code this run uses.
+    root = resolve_root(cfg)                           # the ClearML Dataset (downloaded) or data.root
+    warn_if_data_not_pinned(cfg, root)
+    data = data_fingerprint(root, cfg.data.splits.values())          # tile count + sha256 per split
+    provenance = offline.provenance(git_state(), data, task.id if task else None)
+    # started from a downloaded run_config? then check it is the same code and data
+    offline.check_provenance(offline.config_dirs(HydraConfig.get()), provenance)
+    run_config = write_run_config(cfg, provenance, out_dir / "run_config")
+    upload(task, resolved_config=out_dir / "resolved_config.yaml", hydra_snapshot=out_dir / ".hydra",
+           run_config=run_config)
     preflight = gate_preflight(cfg, task, reporter, root, out_dir) if cfg.preflight.enabled else {}
-    data = data_fingerprint(root, cfg.data.splits.values())                  # which exact files (per-file in metadata)
-    split = json.loads((root / "split.json").read_text()) if (root / "split.json").exists() else None
+    split = read_split(root)
 
-    dev = "cuda" if torch.cuda.is_available() else "cpu"          # AMP only on CUDA (Mac MPS runs fp32)
-    kw = dict(batch_size=cfg.train.batch_size, num_workers=cfg.train.num_workers, pin_memory=dev == "cuda")
-    train_dl = DataLoader(TileDataset(root, cfg.data.splits.train, cfg, augment=True), shuffle=True, drop_last=True, **kw)
-    val_dl = DataLoader(TileDataset(root, cfg.data.splits.val, cfg), **kw)
-
-    module = SegModule(cfg)
-    precision = "16-mixed" if cfg.train.amp and dev == "cuda" else 32
-    ckpt = ModelCheckpoint(dirpath=out_dir / "checkpoints", filename="best", monitor="val/iou", mode="max", save_top_k=1)
-    trainer = L.Trainer(max_epochs=cfg.train.epochs, accelerator="auto", devices=1, precision=precision,
-                        deterministic="warn" if cfg.train.deterministic else None,
-                        logger=ClearMLLogger(task) if task else False,
-                        callbacks=[ckpt, EarlyStopping("val/iou", mode="max", patience=cfg.train.patience)],
-                        default_root_dir=out_dir, enable_progress_bar=False, num_sanity_val_steps=0)
-    run = {**{f"{s}_tiles": d["tiles"] for s, d in data.items()}, **{f"{s}_sha256": d["sha256"] for s, d in data.items()},
-           **({f"split.{k}": v for k, v in flatten(split).items()} if split else
-              {"split": "not recorded (dataset made before split.json); see the per-split sha256"}),
-           "steps_per_epoch": len(train_dl), "model_params": sum(p.numel() for p in module.parameters()),
-           "encoder_init_sha256": sha256_state(module.model.encoder.state_dict()),     # the pretrained starting point
-           "model_init_sha256": sha256_state(module.model.state_dict()),
-           "scheduler": f"CosineAnnealingLR(T_max={cfg.train.epochs})",
-           "device": str(trainer.strategy.root_device), "precision": str(precision),
-           "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None}
+    # 3. Data loaders, model and trainer.
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    train_loader, val_loader = make_loaders(cfg, root, device)
+    module = SegModule(cfg)                            # the network + loss + metrics (src/training/module.py)
+    apply_init_and_freeze(module, cfg)
+    trainer, checkpoint_keeper, precision = build_trainer(cfg, task, out_dir, device)
+    run = describe_run(cfg, data, split, train_loader, module, trainer, precision)
     reporter.params("Run", run)
     print(f"[run] {json.dumps(run)}", flush=True)
+
+    # 4. Train (or continue a stopped run from its checkpoint), then reload the best epoch.
     resume = cfg.train.get("resume_from")
     if resume:
-        if str(resume).startswith(("http://", "https://", "s3://", "gs://")):
-            from clearml import StorageManager
-            resume = StorageManager.get_local_copy(str(resume))          # the ClearML files server, with this machine's credentials
+        resume = local_path(resume)
         print(f"[resume] continuing from {resume}", flush=True)
-    trainer.fit(module, train_dl, val_dl, ckpt_path=str(resume) if resume else None)
-    module.load_state_dict(torch.load(ckpt.best_model_path, map_location="cpu", weights_only=False)["state_dict"])
+    trainer.fit(module, train_loader, val_loader, ckpt_path=str(resume) if resume else None)
+    best_checkpoint = checkpoint_keeper.best_model_path
+    module.load_state_dict(torch.load(best_checkpoint, map_location="cpu", weights_only=False)["state_dict"])
     reporter.single("best_val_iou", module.best_iou)
 
-    df = best = None
-    if cfg.sweep.enabled:
-        sweep_dl = DataLoader(TileDataset(root, cfg.data.splits[cfg.sweep.split], cfg),
-                              batch_size=cfg.train.batch_size, num_workers=cfg.train.num_workers)
-        df, best = run_sweep(module, sweep_dl, cfg, dev)
-        report_sweep(reporter, df, best, cfg.sweep.metric)
+    # 5. Choose the threshold, then export the ONNX files for the server.
+    sweep_table, best_row = sweep_thresholds(cfg, module, root, device, reporter)
+    onnx_files = {}
+    if cfg.export.onnx.enabled:
+        onnx_files = export_for_server(cfg, task, reporter, module, sweep_table, root, out_dir)
 
-    onnx_files = export_for_server(cfg, task, reporter, module, df, root, out_dir) if cfg.export.onnx.enabled else {}
-
-    # metadata.json needs the sweep. Without it, best_checkpoint/metadata are not uploaded (ClearML still keeps the Model).
-    if df is not None:
+    # 6. metadata.json and the last artifacts. They need the sweep; without it only the ClearML Model is kept.
+    if sweep_table is not None:
         meta_path = out_dir / cfg.finalize.metadata_file
-        write_metadata(meta_path, cfg, task, ckpt.best_model_path, module, preflight, df, best,
+        write_metadata(meta_path, cfg, task, best_checkpoint, module, preflight, sweep_table, best_row,
                        run=run, data=data, split=split, onnx=onnx_files)
-        upload(task, best_checkpoint=ckpt.best_model_path, metadata=meta_path)
+        upload(task, best_checkpoint=best_checkpoint, metadata=meta_path)
 
     # Pipeline steps have been seen to end as "completed" rather than "published"; cause not investigated.
     if task and cfg.finalize.publish_on_completion:
@@ -1222,27 +1205,30 @@ Read it as the list in section 3.1:
 
 ## 6.7 Loss and metrics (`src/training/module.py`)
 
-`src/training/module.py`, lines 15 to 18:
+`src/training/module.py`, lines 37 to 40:
 
 ```python
 def confusion(pred, y, dims) -> torch.Tensor:
-    """tp, fp, fn summed over `dims`, stacked on a new last axis."""
+    """tp, fp, fn summed over `dims`, stacked on a new last axis. `pred` and `y` are 0/1 tensors."""
     tp, fp, fn = pred * y, pred * (1 - y), (1 - pred) * y
     return torch.stack([tp.sum(dims), fp.sum(dims), fn.sum(dims)], -1)
 ```
 
-`src/training/module.py`, lines 21 to 23:
+`src/training/module.py`, lines 43 to 46:
 
 ```python
 def iou_f1(counts):
+    """IoU = tp / (tp + fp + fn) and F1 = 2 tp / (2 tp + fp + fn), from the counts of confusion()."""
     tp, fp, fn = counts.unbind(-1)
-    return tp / (tp + fp + fn + 1e-8), 2 * tp / (2 * tp + fp + fn + 1e-8)
+    return tp / (tp + fp + fn + EPS), 2 * tp / (2 * tp + fp + fn + EPS)
 ```
 
-`src/training/module.py`, lines 58 to 66:
+`src/training/module.py`, lines 88 to 98:
 
 ```python
     def loss(self, logits, y):
+        """loss.bce_weight x BCE + loss.dice_weight x Dice. BCE judges every pixel; Dice judges the overlap of the whole
+        shape, so a rare class still counts. loss.pos_weight makes a missed positive pixel cost more in BCE."""
         c = self.cfg.loss
         pos_weight = None
         if c.pos_weight is not None:            # one number, or one per class (broadcast over H, W)
@@ -1253,16 +1239,17 @@ def iou_f1(counts):
         return c.bce_weight * bce + c.dice_weight * self.dice(logits, y)
 ```
 
-`src/training/module.py`, lines 87 to 103:
+`src/training/module.py`, lines 147 to 164:
 
 ```python
     def on_validation_epoch_end(self):
         iou, f1 = iou_f1(self._counts)          # one value per class
         precision, recall = precision_recall(self._counts)
-        metrics = {"val/iou": iou.mean(), "val/f1": f1.mean(), "val/precision": precision.mean(), "val/recall": recall.mean()}
+        metrics = {"val/iou": iou.mean(), "val/f1": f1.mean(), "val/precision": precision.mean(),
+                   "val/recall": recall.mean()}
         if len(self.names) > 1:
             for key, per_class in (("iou", iou), ("f1", f1), ("precision", precision), ("recall", recall)):
-                metrics |= {f"val/{key}_{n}": v for n, v in zip(self.names, per_class)}
+                metrics |= {f"val/{key}_{name}": value for name, value in zip(self.names, per_class)}
         self.log_dict(metrics)
         if self.trainer.sanity_checking:
             return
@@ -1287,37 +1274,43 @@ def iou_f1(counts):
 
 ## 6.8 Choosing the threshold: the sweep (`src/training/sweep.py`)
 
-`src/training/sweep.py`, lines 26 to 53:
+`src/training/sweep.py`, lines 35 to 68:
 
 ```python
 @torch.no_grad()
 def run_sweep(module, loader, cfg, device) -> tuple[pd.DataFrame, dict]:
-    """One row per (tta, threshold): mean `iou`/`f1`/`precision`/`recall` over classes plus the same per class (`iou_<class>` ...).
-    best = the row with the best mean; best["class_thresholds"] = the best threshold per class at that tta."""
+    """One row per (tta, threshold): mean `iou`/`f1`/`precision`/`recall` over classes, plus the same per class
+    (`iou_<class>` ...). best = the row with the best mean; best["class_thresholds"] = the best threshold per class
+    at that tta."""
     s, names = cfg.sweep, module.names
-    thr = torch.as_tensor(np.arange(s.thresholds.start, s.thresholds.stop + 1e-9, s.thresholds.step),
-                          dtype=torch.float32, device=device)
+    thresholds = torch.as_tensor(np.arange(s.thresholds.start, s.thresholds.stop + 1e-9, s.thresholds.step),
+                                 dtype=torch.float32, device=device)
     module.to(device).eval()
     rows = []
     for tta in s.tta:
-        counts = torch.zeros(len(thr), len(names), 3, device=device)
+        counts = torch.zeros(len(thresholds), len(names), 3, device=device)       # (threshold, class, tp/fp/fn)
         for x, y in loader:
             x, y = x.to(device), y.to(device)
-            probs = torch.stack([_inv(module(_fwd(x, k, f)).sigmoid(), k, f) for k, f in TTA_SETS[tta]]).mean(0)
-            counts += confusion((probs[None] > thr.view(-1, 1, 1, 1, 1)).float(), y, (1, 3, 4))   # (T, C, 3)
+            views = [_inv(module(_fwd(x, k, f)).sigmoid(), k, f) for k, f in TTA_SETS[tta]]
+            probs = torch.stack(views).mean(0)                                    # the TTA average
+            # every threshold at once: (T, 1, 1, 1, 1) against (1, B, C, H, W); sum over batch, H, W -> (T, C, 3)
+            above = (probs[None] > thresholds.view(-1, 1, 1, 1, 1)).float()
+            counts += confusion(above, y, (1, 3, 4))
         iou, f1 = iou_f1(counts)
         precision, recall = precision_recall(counts)
         scores = {"iou": iou, "f1": f1, "precision": precision, "recall": recall}                 # each (T, C)
-        for k, t in enumerate(thr.tolist()):
-            row = {"tta": tta, "threshold": round(t, 4), **{m: v[k].mean().item() for m, v in scores.items()}}
-            for c, n in enumerate(names):
-                row |= {f"{m}_{n}": v[k, c].item() for m, v in scores.items()}
+        for t_index, threshold in enumerate(thresholds.tolist()):
+            row = {"tta": tta, "threshold": round(threshold, 4),
+                   **{metric: values[t_index].mean().item() for metric, values in scores.items()}}
+            for c, name in enumerate(names):
+                row |= {f"{metric}_{name}": values[t_index, c].item() for metric, values in scores.items()}
             rows.append(row)
-    df = pd.DataFrame(rows)
-    best = df.loc[df[s.metric].idxmax()].to_dict()
-    at_tta = df[df.tta == best["tta"]]
-    best["class_thresholds"] = {n: float(at_tta.loc[at_tta[f"{s.metric}_{n}"].idxmax(), "threshold"]) for n in names}
-    return df, best
+    table = pd.DataFrame(rows)
+    best = table.loc[table[s.metric].idxmax()].to_dict()
+    at_best_tta = table[table.tta == best["tta"]]
+    best["class_thresholds"] = {name: float(at_best_tta.loc[at_best_tta[f"{s.metric}_{name}"].idxmax(), "threshold"])
+                                for name in names}
+    return table, best
 ```
 
 **What it does.**
@@ -1330,18 +1323,19 @@ value sits at the edge of the range (road: 0.70), widen `sweep.thresholds`.
 
 ## 6.9 The data gate (`src/gates/preflight.py`)
 
-`src/gates/preflight.py`, lines 21 to 36:
+`src/gates/preflight.py`, lines 41 to 57:
 
 ```python
 def knn_interleaving(fa: np.ndarray, fb: np.ndarray, k: int) -> dict:
     """How often a sample's k nearest neighbours come from the OTHER split, vs. what a perfect mix would give.
     shift_score: 0 = interleaved, 1 = fully separated."""
-    X = StandardScaler().fit_transform(np.vstack([fa, fb]))
+    features = StandardScaler().fit_transform(np.vstack([fa, fb]))
     split = np.r_[np.zeros(len(fa), int), np.ones(len(fb), int)]          # 0 = reference, 1 = candidate
-    k = min(k, len(X) - 1)
-    neighbours = NearestNeighbors(n_neighbors=k + 1).fit(X).kneighbors(X, return_distance=False)[:, 1:]  # drop itself
+    k = min(k, len(features) - 1)
+    neighbours = NearestNeighbors(n_neighbors=k + 1).fit(features).kneighbors(features, return_distance=False)
+    neighbours = neighbours[:, 1:]                                         # drop the sample itself
     other = (split[neighbours] != split[:, None]).mean(1)                  # share of neighbours from the other split
-    expected = np.where(split == 0, len(fb), len(fa)) / (len(X) - 1)       # that share if the splits were mixed
+    expected = np.where(split == 0, len(fb), len(fa)) / (len(features) - 1)   # that share if the splits were mixed
 
     def shift(rows) -> float:
         return float(np.clip(1 - other[rows].mean() / expected[rows].mean(), 0, 1))
@@ -1351,13 +1345,14 @@ def knn_interleaving(fa: np.ndarray, fb: np.ndarray, k: int) -> dict:
             "shift_score_cand": shift(split == 1), "k": int(k)}
 ```
 
-`src/gates/preflight.py`, lines 137 to 145:
+`src/gates/preflight.py`, lines 196 to 205:
 
 ```python
 def gate_preflight(cfg, task, reporter, root: Path, out_dir: Path) -> dict:
-    """Sample both splits and run the checks; a violated `gate` fails the Task and exits with code 2."""
-    p, sp = cfg.preflight, cfg.data.splits
-    ref, cand = (TileDataset(root, sp[s], cfg, limit=p.max_samples, seed=cfg.seed)
+    """Sample both splits (preflight.max_samples tiles each) and run the checks; a violated `gate` fails the Task and
+    exits with code 2."""
+    p, splits = cfg.preflight, cfg.data.splits
+    ref, cand = (TileDataset(root, splits[s], cfg, limit=p.max_samples, seed=cfg.seed)
                  for s in (p.reference_split, p.candidate_split))
     try:
         return run_preflight(cfg, reporter, ref, cand, out_dir)
@@ -1376,50 +1371,56 @@ def gate_preflight(cfg, task, reporter, root: Path, out_dir: Path) -> dict:
 
 ## 6.10 The serving measurement (`src/gates/serve_check.py`)
 
-`src/gates/serve_check.py`, lines 30 to 49:
+`src/gates/serve_check.py`, lines 41 to 65:
 
 ```python
 class Model:
+    """One ONNX file loaded the way the Chisel server loads it (server.py, ONNXModel), with its sidecar threshold.
+    `seconds` collects how long each run took."""
+
     def __init__(self, path: Path, intra: int):
-        o = ort.SessionOptions()
-        o.enable_mem_pattern, o.enable_cpu_mem_arena = True, False      # as in the server: memory goes back at once
-        o.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        o.intra_op_num_threads, o.inter_op_num_threads = intra, 1
+        options = ort.SessionOptions()
+        options.enable_mem_pattern, options.enable_cpu_mem_arena = True, False   # as in the server: memory goes back at once
+        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        options.intra_op_num_threads, options.inter_op_num_threads = intra, 1
         self.name = path.stem
-        self.session = ort.InferenceSession(str(path), sess_options=o, providers=["CPUExecutionProvider"])
+        self.session = ort.InferenceSession(str(path), sess_options=options, providers=["CPUExecutionProvider"])
         self.input = self.session.get_inputs()[0].name
         self.outputs = [x.name for x in self.session.get_outputs()]
-        side = path.with_suffix(".onnx.json")
-        self.threshold = (json.loads(side.read_text()).get("threshold") if side.exists() else None) or 0.5
+        sidecar = path.with_suffix(".onnx.json")
+        threshold = json.loads(sidecar.read_text()).get("threshold") if sidecar.exists() else None
+        self.threshold = threshold or DEFAULT_THRESHOLD
         self.lock, self.seconds = threading.Lock(), []
 
     def predict(self, tensor: np.ndarray, size: int):
+        """One tile through the model, then the server's post-processing: a 0/255 mask of size x size."""
         with self.lock:                                                 # one run at a time per model, like the server
-            t0 = time.perf_counter()
-            out = self.session.run(self.outputs, {self.input: tensor})
-            self.seconds.append(time.perf_counter() - t0)
-        return postprocess_semantic_masks(out, (size, size), 1.0, (0.0, 0.0), size, self.threshold)
+            start = time.perf_counter()
+            outputs = self.session.run(self.outputs, {self.input: tensor})
+            self.seconds.append(time.perf_counter() - start)
+        return postprocess_semantic_masks(outputs, (size, size), 1.0, (0.0, 0.0), size, self.threshold)
 ```
 
-`src/gates/serve_check.py`, lines 52 to 67:
+`src/gates/serve_check.py`, lines 68 to 84:
 
 ```python
 def request(models, tiles: int, size: int, pool, max_inflight: int) -> float:
     """One request = `tiles` tiles x every model, submitted with the server's in-flight limit."""
     rng = np.random.default_rng(0)
-    t0, inflight = time.perf_counter(), set()
+    start, inflight = time.perf_counter(), set()
     for _ in range(tiles):
         tile = rng.integers(0, 255, (size, size, 3), dtype=np.uint8)                       # BGR like cv2
+        # BGR -> RGB, /255, HWC -> (1, C, H, W): the server's preprocess for a full 1280 tile
         tensor = np.ascontiguousarray(tile[:, :, ::-1].astype(np.float32).transpose(2, 0, 1)[None] / 255.0)
-        for m in models:
-            inflight.add(pool.submit(m.predict, tensor, size))
-            if len(inflight) >= max_inflight:
+        for model in models:
+            inflight.add(pool.submit(model.predict, tensor, size))
+            if len(inflight) >= max_inflight:                    # wait for one to finish before adding more
                 done, inflight = cf.wait(inflight, return_when=cf.FIRST_COMPLETED)
-                for f in done:
-                    f.result()
-    for f in cf.as_completed(inflight):
-        f.result()
-    return time.perf_counter() - t0
+                for job in done:
+                    job.result()
+    for job in cf.as_completed(inflight):
+        job.result()
+    return time.perf_counter() - start
 ```
 
 **What it does.**
@@ -1489,31 +1490,45 @@ def main(cfg: DictConfig):
 
 ## 6.12 The pipeline (`src/orchestration/pipeline.py`)
 
-`src/orchestration/pipeline.py`, lines 29 to 47:
+`src/orchestration/pipeline.py`, lines 63 to 95:
 
 ```python
 def plan(c, classes: list[str] | None = None) -> list[dict]:
-    """The pipeline as plain data: one dict of add_step() arguments per step, in dependency order."""
+    """The pipeline as plain data: one dict of add_step() arguments per step, in dependency order.
+
+    `c` is the pipeline YAML. `classes` limits the run to some of its classes (None = all of them): the train steps
+    and the serve gates then cover only those."""
     names = classes or list(c.classes)
     if unknown := [n for n in names if n not in c.classes]:
         raise SystemExit(f"unknown classes {unknown}; pipeline.yaml has {list(c.classes)}")
-    spec = ",".join(f"{n}={c.classes[n].architecture}:{c.classes[n].encoder}" for n in names)
+    # what serve_gate_pre exports untrained: "road=unet:resnet34_imagenet,water=..."
+    serve_spec = ",".join(f"{n}={c.classes[n].architecture}:{c.classes[n].encoder}" for n in names)
+    check_data = c.get("check_data", DEFAULT_CHECK_DATA)
 
     def step(name, kind, parents=(), extra=None):
+        """One step: clone of the base Task of `kind`, sent to its queue, with c.params + `extra` as Overrides."""
         return {"name": name, "parents": list(parents), "base_task_project": c.project,
                 "base_task_name": c.steps[kind].task, "execution_queue": c.steps[kind].queue,
                 "parameter_override": overrides(c.params, extra or {})}
 
-    trains = [step(f"train_{n}", "train", ["domain_check", "serve_gate_pre"],
-                   {**c.train_params, "data": c.classes[n].get("data", n), "architecture": c.classes[n].architecture,
-                    "encoder": c.classes[n].encoder, "loss": c.classes[n].get("loss")}) for n in names]
-    return [step("domain_check", "domain_check", extra={"data": c.get("check_data", "loveda")}),
-            step("serve_gate_pre", "serve_gate", extra={**c.serve_params, "serve.source": "random", "serve.spec": spec}),
+    def train_step(class_name):
+        cls = c.classes[class_name]
+        return step(f"train_{class_name}", "train", GATES,
+                    {**c.train_params, "data": cls.get("data", class_name), "architecture": cls.architecture,
+                     "encoder": cls.encoder, "loss": cls.get("loss")})
+
+    trains = [train_step(n) for n in names]
+    return [step("domain_check", "domain_check", extra={"data": check_data}),
+            step("label_check", "label_check", extra={"data": check_data}),
+            step("leakage_check", "leakage_check", extra={**c.get("leakage_params", {}), "data": check_data}),
+            step("serve_gate_pre", "serve_gate",
+                 extra={**c.serve_params, "serve.source": "random", "serve.spec": serve_spec}),
             *trains,
-            step("serve_gate_post", "serve_gate", [t["name"] for t in trains], {**c.serve_params, "serve.source": "tasks"})]
+            step("serve_gate_post", "serve_gate", [t["name"] for t in trains],
+                 {**c.serve_params, "serve.source": "tasks"})]
 ```
 
-`src/orchestration/pipeline.py`, lines 50 to 59:
+`src/orchestration/pipeline.py`, lines 102 to 111:
 
 ```python
 def newest_base_task_id(project: str, name: str) -> str:
@@ -1528,10 +1543,11 @@ def newest_base_task_id(project: str, name: str) -> str:
     return max(tasks, key=lambda t: t.data.created).id
 ```
 
-`src/orchestration/pipeline.py`, lines 62 to 69:
+`src/orchestration/pipeline.py`, lines 114 to 122:
 
 ```python
 def build(c, classes: list[str] | None = None):
+    """A PipelineController with one add_step() per planned step. Nothing runs until .start()."""
     from clearml import PipelineController
 
     pipe = PipelineController(name=c.name, project=c.project, version=c.version, add_pipeline_tags=True)
@@ -1552,11 +1568,12 @@ def build(c, classes: list[str] | None = None):
 
 ## 6.13 ONNX export (`src/export_onnx.py`)
 
-`src/export_onnx.py`, lines 49 to 55:
+`src/export_onnx.py`, lines 68 to 75:
 
 ```python
 def threshold_from_rows(rows: list[dict], metric: str, class_name: str) -> float | None:
-    """Best threshold among the sweep rows with tta == "none" (the server runs no TTA)."""
+    """Best threshold among the sweep rows with tta == "none" (the server runs no TTA).
+    Uses the class's own column (iou_road) when there is one, else the mean (iou). A tie goes to the lower threshold."""
     rows = [r for r in rows if r["tta"] == "none"]
     if not rows:
         return None
@@ -1564,11 +1581,11 @@ def threshold_from_rows(rows: list[dict], metric: str, class_name: str) -> float
     return float(max(rows, key=lambda r: r[key])["threshold"])
 ```
 
-`src/export_onnx.py`, lines 65 to 88:
+`src/export_onnx.py`, lines 90 to 116:
 
 ```python
-def export_model(network: torch.nn.Module, out: Path, names: list[str], size: int = 1280, opset: int = 17,
-                 threshold: float | None = None, architecture: str = "") -> dict:
+def export_model(network: torch.nn.Module, out: Path, names: list[str], size: int = SERVER_INPUT_SIZE,
+                 opset: int = DEFAULT_OPSET, threshold: float | None = None, architecture: str = "") -> dict:
     """Wrap `network` (logits) with a sigmoid, export to ONNX, check onnxruntime == PyTorch, write the sidecar json."""
     import onnxruntime as ort
 
@@ -1578,19 +1595,22 @@ def export_model(network: torch.nn.Module, out: Path, names: list[str], size: in
     dummy = torch.rand(1, 3, size, size)
     torch.onnx.export(model, dummy, str(out), input_names=["images"], output_names=["probs"],
                       opset_version=opset, dynamo=False)
-    sess = ort.InferenceSession(str(out), providers=["CPUExecutionProvider"])
+
+    # parity: the same random input through onnxruntime and through PyTorch
+    session = ort.InferenceSession(str(out), providers=["CPUExecutionProvider"])
     with torch.no_grad():
-        ref = model(dummy).numpy()
-    got = sess.run(["probs"], {"images": dummy.numpy()})[0]
-    diff = float(np.abs(ref - got).max())
+        expected = model(dummy).numpy()
+    got = session.run(["probs"], {"images": dummy.numpy()})[0]
+    diff = float(np.abs(expected - got).max())
     print(f"[export] {out.name} ({out.stat().st_size / 1e6:.1f} MB) output {got.shape} max |torch - onnx| = {diff:.2e}")
-    if diff > 1e-3:
+    if diff > PARITY_TOLERANCE:
         raise RuntimeError(f"ONNX parity failed: {diff}")
-    side = {"classes": names, "input_size": size, "input": "RGB float32 0..1 letterboxed, pad 114",
-            "output": "sigmoid probabilities (1, C, S, S)", "tta": "none", "threshold": threshold,
-            "architecture": architecture, "opset": opset}
-    out.with_suffix(".onnx.json").write_text(json.dumps(side, indent=2))
-    return side
+
+    sidecar = {"classes": names, "input_size": size, "input": "RGB float32 0..1 letterboxed, pad 114",
+               "output": "sigmoid probabilities (1, C, S, S)", "tta": "none", "threshold": threshold,
+               "architecture": architecture, "opset": opset}
+    out.with_suffix(".onnx.json").write_text(json.dumps(sidecar, indent=2))
+    return sidecar
 ```
 
 **What it does.**
@@ -1688,13 +1708,14 @@ shrunk *trained* model is not measured yet.
 
 ## 6.15 Building the network (`src/model_factory.py`)
 
-`src/model_factory.py`, lines 10 to 21:
+`src/model_factory.py`, lines 10 to 22:
 
 ```python
 def build_model(cfg: DictConfig) -> nn.Module:
     """cfg.model = {_target_: smp.create_model, arch, encoder_name, encoder_weights, in_channels, classes, ...}.
     `pretrain.source` smp: create_model already loaded the weights; local / torchgeo: they replace the encoder's."""
-    model = instantiate(cfg.model, _convert_="all") # construct the model using Hydra's instantiate and convert all to plain python so smp can understand
+    # construct the model using Hydra's instantiate and convert all to plain python so smp can understand
+    model = instantiate(cfg.model, _convert_="all")
     pre = cfg.get("pretrain") # get the pretrain configuration if it exists example unet 
     source = pre.source if pre is not None else None
     if source == "local":       # offline-safe: a file made by `python -m src.export_weights`
@@ -1849,7 +1870,7 @@ on the `kaggle` queue with GPU 0. The last line keeps running; the agent stops w
 
 ## 6.19 Which settings ClearML may change (`conf/config.yaml`)
 
-`conf/config.yaml`, lines 74 to 98:
+`conf/config.yaml`, lines 95 to 129:
 
 ```yaml
   tunable:
@@ -1864,14 +1885,24 @@ on the `kaggle` queue with GPU 0. The last line keeps running; the agent stops w
     - train.batch_size
     - train.epochs
     - train.resume_from
+    - train.init_from
+    - train.init_part
+    - train.freeze_encoder
+    - train.unfreeze_at_epoch
+    - optimizer.encoder_lr_mult
     - augment.hflip
     - augment.vflip
     - augment.rot90
+    - augment.photometric.enabled
     - data.root
     - data.clearml_dataset_id
+    - data.clearml_test_dataset_id
     - preflight.enabled
     - preflight.domain_shift.mode
+    - preflight.production.clearml_dataset_id
+    - preflight.production.dir
     - preflight.label_balance.mode
+    - leakage.mode
     - serve.source
     - serve.spec
     - serve.memory_limit_gib
@@ -1887,7 +1918,7 @@ re-register the base tasks.
 
 ## 6.20 One architecture per class (`pipeline/pipeline.yaml`)
 
-`pipeline/pipeline.yaml`, lines 25 to 29:
+`pipeline/pipeline.yaml`, lines 27 to 31:
 
 ```yaml
 classes:

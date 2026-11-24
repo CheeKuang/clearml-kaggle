@@ -88,7 +88,7 @@ Answer: **No.** Every step is a clone of a base Task registered **earlier**. The
 commit and applies the uncommitted diff recorded **when it was registered**. An edit you make afterwards is in
 neither, so the agent never sees it (`GUIDE.md` 2.4, rules 1-2: push, then register again). A brand-new, untracked
 file is never in a diff at all; `init_clearml` warns about those under `src/` or `conf/`
-(`src/common/clearml_utils.py:117-119`). `CLEARML_STEP_BY_STEP.md` lesson 1 shows what a Task records.
+(`src/common/clearml_utils.py:153-155`). `CLEARML_STEP_BY_STEP.md` lesson 1 shows what a Task records.
 
 ---
 
@@ -114,8 +114,8 @@ data/OpenEarthMap_wo_xBD/aachen/labels/aachen_10.tif   (OEM ids 0..8)
 
 ### The code
 
-**Block 1: pixel size from the georeference.** `src/data/prepare_oem.py:36-39`, called once per photo by
-`read_tile` (line 78).
+**Block 1: pixel size from the georeference.** `src/data/prepare_oem.py:54-57`, called once per photo by
+`read_tile` (line 102).
 
 ```python
 def gsd_from_transform(a: float, e: float, geographic: bool) -> float:
@@ -139,17 +139,17 @@ Output *(run here)*:
 1000 1000 (0.5, 0.5) 0.5
 ```
 
-**Block 2: the resample factor.** `src/data/prepare_oem.py:129-130`, inside the main loop.
+**Block 2: the resample factor.** `src/data/prepare_oem.py:168-169`, inside the main loop.
 
 ```python
 factor = gsd / a.gsd                               # 0.5 m source at 0.6 m target -> 0.833
 img, lab = resample(img, factor, nearest=False), resample(lab, factor, nearest=True)
 ```
 
-`resample` (lines 52-59) uses `INTER_AREA` to shrink the photo and `INTER_NEAREST` for the mask, so ids stay ids
+`resample` (lines 70-77) uses `INTER_AREA` to shrink the photo and `INTER_NEAREST` for the mask, so ids stay ids
 (a blend of road `4` and tree `5` must never become `4.5`). 1000 px x 0.833 = **833 px**.
 
-**Block 3: where the crops start.** `src/data/prepare_oem.py:42-49`, line 132 calls it once for rows and once for
+**Block 3: where the crops start.** `src/data/prepare_oem.py:60-67`, line 171 calls it once for rows and once for
 columns.
 
 ```python
@@ -160,7 +160,7 @@ def crop_starts(n: int, size: int, sliver: float = 0.1) -> list[int]:
     return [0] if k <= 1 else np.linspace(0, n - size, k).round().astype(int).tolist()
 ```
 
-**Block 4: write each crop.** `src/data/prepare_oem.py:138-145`.
+**Block 4: write each crop.** `src/data/prepare_oem.py:177-184`.
 
 ```python
 for y in ys:
@@ -212,11 +212,11 @@ Output *(run here)*:
 
 | Setting | Value | Where |
 |---|---|---|
-| Target pixel size | 0.6 m | command line `--gsd`, default at `prepare_oem.py:90` |
-| Crop size | 416 px | `--crop`, default at line 91 |
-| Split | whole regions, 15 % of regions to val, seed 42 | `--split`, `--val-frac`, `--seed` (lines 92-94) |
-| Sliver | 10 % of a crop | hardcoded default of `crop_starts` (line 42) |
-| Plausible pixel size | 0.05-2.0 m, else stop | hardcoded (line 126) |
+| Target pixel size | 0.6 m | command line `--gsd`, default at `prepare_oem.py:132` |
+| Crop size | 416 px | `--crop`, default at line 133 |
+| Split | whole regions, 15 % of regions to val, seed 42 | `--split`, `--val-frac`, `--seed` (lines 134-136) |
+| Sliver | 10 % of a crop | hardcoded default of `crop_starts` (line 60) |
+| Plausible pixel size | 0.05-2.0 m, else stop | hardcoded (line 165) |
 | Source pixel size | 0.5 m for aachen | **from the data** (the GeoTIFF transform) |
 
 Your result *(from `data/oem_416/split.json`)*: 2,113 train photos -> 7,867 crops, 343 val photos -> 1,264 crops,
@@ -236,7 +236,7 @@ Your result *(from `data/oem_416/split.json`)*: 2,113 train photos -> 7,867 crop
   neighbouring crops of one city land on both sides. Val IoU then measures memory of that city, not generalisation
   (`prepare_oem.py:17-19`).
 - **Why 416 and not 512?** 416 keeps 91 % of the photos; at 512 only 75 % are big enough after resampling
-  (`--crop` help text, line 91).
+  (`--crop` help text, line 133).
 
 ### Try it (2 minutes)
 
@@ -265,7 +265,7 @@ regions are chosen **before** `--limit` cuts the list. Run it a second time with
 /tmp/oem_try is not empty: remove it or choose another --out
 ```
 
-That is the guard against mixing two runs (lines 99-100).
+That is the guard against mixing two runs (lines 144-145).
 
 **Check your understanding.** *A photo is 1,248 px after resampling. How many crops along that side, and where do they
 start?*
@@ -282,7 +282,7 @@ it (`finalize`) and prints its id. From then on any machine fetches exactly thos
 
 A second Dataset, the **frozen test set**, is made by `src/data/make_test_set.py` from whole scenes that neither train
 nor val contains (for example the 5 OEM regions that `prepare_oem` skipped, or your labelled Singapore crops). The
-pipeline refuses to start without its id (`src/orchestration/pipeline.py:112-114`). This document does not go
+pipeline refuses to start without its id (`src/orchestration/pipeline.py:197-199`). This document does not go
 through `make_test_set.py` line by line.
 
 > **In layman's terms:** you put the photo album in a sealed, numbered envelope in a shared locker. Whoever trains
@@ -301,7 +301,7 @@ dataset.finalize()                          # read-only from now on; fetched by 
 print(f"dataset id: {dataset.id}")
 ```
 
-Later, on the agent, `resolve_root` turns the id back into a local folder (`src/data/tiles.py:26-29`):
+Later, on the agent, `resolve_root` turns the id back into a local folder (`src/data/tiles.py:46-49`):
 
 ```python
 if ds_id := cfg.data.get("clearml_dataset_id"):
@@ -328,7 +328,7 @@ oem-416 18263 ['train/images/aachen_10_0_417.png', 'train/masks/aachen_10_0_417.
 
 **Is it fixed?** The id is **from you**: passed as `--param data.clearml_dataset_id=<id>` when launching (Stage D).
 Without an id the training falls back to `data.root` (`conf/data/_oem_base.yaml:5`) and prints a
-`[reproducibility] WARNING` (`src/training/train.py:120-122`), because a clone on another machine would read a
+`[reproducibility] WARNING` (`src/training/train.py:82-87`), because a clone on another machine would read a
 different folder.
 
 **Why a Dataset and not "the agent downloads the zip from the internet"?** A finalized Dataset cannot change, so
@@ -402,7 +402,7 @@ plan(c, ["road"])  ──>  6 dicts  ──>  build(): PipelineController.add_st
 
 ### The code
 
-**Block 1: settings become sticky notes.** `src/orchestration/pipeline.py:25-28`.
+**Block 1: settings become sticky notes.** `src/orchestration/pipeline.py:51-60`.
 
 ```python
 def overrides(*param_dicts) -> dict:
@@ -410,7 +410,7 @@ def overrides(*param_dicts) -> dict:
             for d in param_dicts for k, v in d.items() if v is not None}
 ```
 
-**Block 2: the train step for each class.** `src/orchestration/pipeline.py:44-46`.
+**Block 2: the train step for each class.** `src/orchestration/pipeline.py:81-87`.
 
 ```python
 trains = [step(f"train_{n}", "train", GATES,
@@ -451,15 +451,15 @@ train_road   after domain_check, label_check, leakage_check, serve_gate_pre   ba
 
 | Thing | Where |
 |---|---|
-| Which steps exist and their order (4 gates -> trains -> serve_gate_post) | **hardcoded** in `plan()` (`pipeline.py:43-52`) |
+| Which steps exist and their order (4 gates -> trains -> serve_gate_post) | **hardcoded** in `plan()` (`pipeline.py:87-95`) |
 | Which base Task and queue per step | `pipeline/pipeline_oem.yaml:22-27` |
 | Architecture / encoder / loss per class | `pipeline/pipeline_oem.yaml:32-36` |
 | Dataset ids | **you**, `--param` on the command line |
-| Which base Task copy is used | the **newest created**, non-archived one with that name (`pipeline.py:55-64`) |
+| Which base Task copy is used | the **newest created**, non-archived one with that name (`pipeline.py:102-111`) |
 
 **Why the newest by creation time and not ClearML's own lookup by name?** ClearML's lookup also returns archived
 tasks and skips failed ones, so after you re-register it could pick an old base Task pinned to an old commit. Using
-`last_update` failed too: stopping an old task bumps it (`pipeline.py:56-59`).
+`last_update` failed too: stopping an old task bumps it (`pipeline.py:103-106`).
 
 ### Try it (1 minute, touches nothing)
 
@@ -498,7 +498,7 @@ loss.bce_weight=0.5  vs  loss.bce_weight=0.5 (inherited) no  ──┘    -> los
 
 ### The code
 
-`src/common/clearml_utils.py:138-146`, inside `init_clearml`, right after `Task.init`.
+`src/common/clearml_utils.py:177-202`, inside `init_clearml`, right after `Task.init`.
 
 ```python
 state = {k: _fmt(choices[k] if k in choices else OmegaConf.select(cfg, k)) for k in c.tunable
@@ -510,7 +510,7 @@ if changed := {k: v for k, v in tunables.items() if v != original.get(k)}:
 ```
 
 `task.connect(...)`: on your Mac it **records** the values. On the agent it **returns** the clone's values.
-`recompose` (lines 105-109) re-runs `hydra.compose` with the changed keys as `key=value` overrides.
+`recompose` (lines 139-143) re-runs `hydra.compose` with the changed keys as `key=value` overrides.
 
 ### Worked example: which keys are applied
 
@@ -526,7 +526,7 @@ differs from the base value.
 | `train.epochs` | `30` | `30` | no | 30 |
 
 The trap in row 3: had every key been re-applied, `loss.bce_weight=0.5` would override `road.yaml`'s 0.3 and the
-road run would silently use the default loss (`clearml_utils.py:11-13`, `142-143`).
+road run would silently use the default loss (`clearml_utils.py:25-27`, `142-143`).
 
 **Is it fixed?** Only keys in `clearml.tunable` (`conf/config.yaml:95-129`) can be changed this way. Anything else
 (for example `sweep.metric`) stays at its YAML value on the agent.
@@ -544,7 +544,7 @@ Answer: 0.4. It differs from the base's 0.5, so it is applied **after** `loss=ro
 ### What happens
 
 Four steps run **in parallel** on the agent before any training. Each is its own ClearML Task. Each ends with exit
-code 2 when its check fails in `gate` mode (`fail_gate`, `src/common/clearml_utils.py:81-86`). ClearML marks the
+code 2 when its check fails in `gate` mode (`fail_gate`, `src/common/clearml_utils.py:110-115`). ClearML marks the
 step failed and **never creates** its children, so no GPU time is spent on a run that should not happen.
 
 | Step | Question | Script | Default mode |
@@ -613,7 +613,7 @@ Dataset's metadata. Nothing is downloaded, so this gate takes seconds.
 
 **Check your understanding.** *`label_check` reports a Wasserstein distance above its limit. Does the pipeline stop?*
 Answer: not by default. `label_balance.mode` is `diagnostic` (`conf/preflight/default.yaml:23`): it is logged and
-printed, and only `gate` mode adds to the failures that stop the run (`preflight.py:85-86`).
+printed, and only `gate` mode adds to the failures that stop the run (`preflight.py:119-120`).
 
 ---
 
@@ -621,22 +621,22 @@ printed, and only `gate` mode adds to the failures that stop the run (`preflight
 
 ### What happens
 
-On the Kaggle GPU, in the `train_road` step. The order inside `main()` (`src/training/train.py:111-184`):
+On the Kaggle GPU, in the `train_road` step. The order inside `main()` (`src/training/train.py:289-347`):
 
 ```
-1 init_clearml                (Stage E)                          train.py:114
-2 resolve_root -> data folder (download Dataset e748..., cached) train.py:119
-3 fingerprint the data, write run_config, upload them             train.py:123-127
-4 DataLoaders: train (augmented, shuffled), val                   train.py:133-134
-5 SegModule(cfg) -> build_model -> Unet/resnet34                  train.py:136
-6 trainer.fit: epochs of train steps + a validation pass          train.py:162
-7 reload best.ckpt (highest val/iou)                              train.py:163
-8 sweep -> export -> metadata -> artifacts                         train.py:166-184   (Stages H-I)
+1 init_clearml                (Stage E)                          train.py:294
+2 resolve_root -> data folder (download Dataset e748..., cached) train.py:300
+3 fingerprint the data, write run_config, upload them             train.py:302-307
+4 DataLoaders: train (augmented, shuffled), val                   train.py:167-175
+5 SegModule(cfg) -> build_model -> Unet/resnet34                  train.py:315
+6 trainer.fit: epochs of train steps + a validation pass          train.py:327
+7 reload best.ckpt (highest val/iou)                              train.py:329
+8 sweep -> export -> metadata -> artifacts                         train.py:332-347   (Stages H-I)
 ```
 
 ### Our crop becomes a training sample
 
-**Block 1: image and mask.** `src/data/tiles.py:99-110`, called by the DataLoader for every sample.
+**Block 1: image and mask.** `src/data/tiles.py:132-147`, called by the DataLoader for every sample.
 
 ```python
 def image(self, i):
@@ -679,7 +679,7 @@ Output *(run here)*:
 
 Read left to right: 7,867 train crops; the image tensor and its range; the mask tensor; 5,568 road pixels; 3.22 %. No `augment=True` here, so the crop is not flipped.
 
-**Block 2: augmentation (train split only).** `src/data/tiles.py:46-59`. The same random flip / rotation for the
+**Block 2: augmentation (train split only).** `src/data/tiles.py:71-86`. The same random flip / rotation for the
 image and the mask, so the road stays under the road pixels.
 
 ```python
@@ -688,7 +688,7 @@ if torch.rand(1) < a.vflip:  x, y = x.flip(-2), y.flip(-2)          # conf augme
 if a.rot90: k = int(torch.randint(0, 4, (1,))); x, y = torch.rot90(x, k, (-2, -1)), torch.rot90(y, k, (-2, -1))
 ```
 
-**Block 3: the network.** `src/model_factory.py:13`, called once by `SegModule.__init__` (`module.py:50`).
+**Block 3: the network.** `src/model_factory.py:14`, called once by `SegModule.__init__` (`module.py:77`).
 
 ```python
 model = instantiate(cfg.model, _convert_="all")   # = smp.create_model(arch="Unet", encoder_name="resnet34", classes=1, ...)
@@ -717,7 +717,7 @@ Output *(run here)*:
 (1, 1, 416, 416) 24436369
 ```
 
-**Block 4: the loss.** `src/training/module.py:58-66`, every training and validation batch.
+**Block 4: the loss.** `src/training/module.py:88-98`, every training and validation batch.
 
 ```python
 bce = F.binary_cross_entropy_with_logits(logits, y, pos_weight=pos_weight)   # pos_weight 3.0: a missed road pixel costs 3x
@@ -729,7 +729,7 @@ return c.bce_weight * bce + c.dice_weight * self.dice(logits, y)              # 
 - **Dice loss**: 1 minus the overlap between prediction and truth. It only cares about the road shape, however small,
   so it does not reward "all background". That is why road gets 0.7 Dice (`conf/loss/road.yaml`).
 
-**Block 5: the score that picks the checkpoint.** `src/training/module.py:15-23` and `98-118`. At the end of each
+**Block 5: the score that picks the checkpoint.** `src/training/module.py:37-46` and `98-118`. At the end of each
 epoch: threshold 0.5, count tp/fp/fn over **all** val pixels, then IoU.
 
 ```python
@@ -781,12 +781,12 @@ Printed as (tp, fp, fn, IoU). The first two match the "too eager" and "all backg
 | Thing | Value | Where |
 |---|---|---|
 | Epochs / batch / patience | 30 / 8 / 8 | `conf/config.yaml:20-24` (tunable) |
-| Steps per epoch | 7,867 // 8 = **983** (`drop_last=True`) | from the data + batch size (`train.py:133`) |
+| Steps per epoch | 7,867 // 8 = **983** (`drop_last=True`) | from the data + batch size (`train.py:171`) |
 | Optimizer | AdamW, lr 3e-4, weight decay 1e-4 | `conf/config.yaml:50-54` |
-| LR schedule | cosine over `train.epochs` | **hardcoded** `module.py:133` |
-| Val threshold during training | 0.5 | **hardcoded** `module.py:102` (the real threshold comes in Stage H) |
-| Checkpoint rule | best `val/iou`, 1 kept | **hardcoded** `train.py:139` |
-| Mixed precision | on CUDA only | `train.amp` + `train.py:138` |
+| LR schedule | cosine over `train.epochs` | **hardcoded** `module.py:179` |
+| Val threshold during training | 0.5 | **hardcoded** `module.py:142` (the real threshold comes in Stage H) |
+| Checkpoint rule | best `val/iou`, 1 kept | **hardcoded** `train.py:183` |
+| Mixed precision | on CUDA only | `train.amp` + `train.py:182` |
 
 *(Earlier run)* the first OEM road run (task `79c4c7c5`, 30 epochs on Kaggle, about 1 h 50 min) reached best val
 IoU **0.615**.
@@ -794,7 +794,7 @@ IoU **0.615**.
 **Check your understanding.** *Why is the val IoU computed from counts summed over all tiles rather than averaging one
 IoU per tile?*
 Answer: many val tiles have no road. Their per-tile IoU is 0/0, which is undefined (or 0 or 1 depending on a
-convention), and would swamp the average. Summing tp/fp/fn first (`module.py:102`) weights every road pixel the
+convention), and would swamp the average. Summing tp/fp/fn first (`module.py:142`) weights every road pixel the
 same.
 
 ---
@@ -811,7 +811,7 @@ recall and F1 on the val split.
 - **TTA**: run the model on flipped / rotated copies of the tile, undo the flip on each output, and average. It is
   often more accurate, but the **server does no TTA**.
 
-**Block 1: the grid.** `src/training/sweep.py:31` and `39-40`.
+**Block 1: the grid.** `src/training/sweep.py:41` and `39-40`.
 
 ```python
 thr = torch.as_tensor(np.arange(s.thresholds.start, s.thresholds.stop + 1e-9, s.thresholds.step))   # 0.30..0.90
@@ -819,7 +819,7 @@ probs = torch.stack([_inv(module(_fwd(x, k, f)).sigmoid(), k, f) for k, f in TTA
 counts += confusion((probs[None] > thr.view(-1, 1, 1, 1, 1)).float(), y, (1, 3, 4))
 ```
 
-**Block 2: the threshold that ships.** `src/export_onnx.py:49-55`, called from `train.py:84`.
+**Block 2: the threshold that ships.** `src/export_onnx.py:68-75`, called from `train.py:247`.
 
 ```python
 rows = [r for r in rows if r["tta"] == "none"]                 # the server runs no TTA
@@ -876,7 +876,7 @@ goes into the sidecar.
 
 **Check your understanding.** *Raising the threshold from 0.55 to 0.75: which of precision and recall goes up?*
 Answer: precision. Fewer pixels pass, so fewer false alarms (precision up) but more missed road (recall down). ClearML
-plots exactly this trade-off as `sweep/precision_recall (<tta>)` (`sweep.py:60-62`).
+plots exactly this trade-off as `sweep/precision_recall (<tta>)` (`sweep.py:77-80`).
 
 ---
 
@@ -884,7 +884,7 @@ plots exactly this trade-off as `sweep/precision_recall (<tta>)` (`sweep.py:60-6
 
 ### What happens
 
-Still on the agent, in `export_for_server` (`src/training/train.py:78-107`):
+Still on the agent, in `export_for_server` (`src/training/train.py:234-281`):
 
 ```
 best model (PyTorch, logits)
@@ -905,7 +905,7 @@ best model (PyTorch, logits)
 
 ### Block 1: the export contract
 
-`src/export_onnx.py:70-87`.
+`src/export_onnx.py:95-115`.
 
 ```python
 model = torch.nn.Sequential(network.cpu().eval(), torch.nn.Sigmoid()).eval()   # logits -> probabilities 0..1
@@ -971,7 +971,7 @@ Printed as (zero point, int8 values, restored floats): the two rows of the table
 
 ### Block 3: scoring at the scale the server really uses
 
-`src/export_onnx.py:125-131` and `153-161`.
+`src/export_onnx.py:162-168` and `153-161`.
 
 ```python
 def to_native_tile(img, size):                       # a piece of a LARGE production image
@@ -1014,7 +1014,7 @@ Letterbox: the 416 crop is scaled 3.077x and fills the whole tile (no padding); 
 
 **Check your understanding.** *The parity check passes with max |diff| = 2e-4. Does that prove the shrunk file is fine?*
 Answer: no. Parity is checked on the full `road.onnx` only (`export_model`). The shrunk file is judged by the
-server-path IoU and `onnx_shrunk_iou_drop` (`train.py:99-100`).
+server-path IoU and `onnx_shrunk_iou_drop` (`train.py:272-273`).
 
 ---
 
@@ -1281,7 +1281,7 @@ first), a small image letterboxed 3x, a polygon over 40 M pixels (empty masks).
    unknown classes ['roads']; pipeline.yaml has ['building', 'road', 'water', 'vegetation']
    ```
 
-   From `pipeline.py:34-35`. Leave out `--param data.clearml_test_dataset_id=X` instead and you get the other guard:
+   From `pipeline.py:69-70`. Leave out `--param data.clearml_test_dataset_id=X` instead and you get the other guard:
 
    ```
    data.clearml_test_dataset_id is not set: pass --param data.clearml_test_dataset_id=<id> (the frozen test set made by python -m src.data.make_test_set --upload)

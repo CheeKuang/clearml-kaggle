@@ -46,14 +46,14 @@
 **Mechanism.** `@hydra.main` reads `conf/`, applies command-line overrides, creates the output folder, and only then calls `main(cfg)`. ClearML starts inside `main`.
 
 ```python
-# src/training/train.py:99-102   (runs in this order, top to bottom)
+# src/training/train.py:288-294   (runs in this order, top to bottom)
 @hydra.main(config_path="../../conf", config_name="config", version_base="1.3")   # 1. Hydra builds cfg
 def main(cfg: DictConfig):
     out_dir = Path(HydraConfig.get().runtime.output_dir)
     task, cfg = init_clearml(cfg)                                                   # 2. ClearML records it
 ```
 ```python
-# src/common/clearml_utils.py:128-130   (inside init_clearml)
+# src/common/clearml_utils.py:172-174   (inside init_clearml, in _start_task)
 task = Task.init(project_name=c.project, task_name=c.task_name, task_type=Task.TaskTypes.training, ...
                  auto_connect_frameworks={"hydra": False})   # ClearML's own Hydra hook is switched OFF
 ```
@@ -70,11 +70,11 @@ task = Task.init(project_name=c.project, task_name=c.task_name, task_type=Task.T
 
 | ClearML tab | What | Set by | Where |
 |---|---|---|---|
-| Execution | repo, commit, diff of tracked files, packages | ClearML automatically (+ forced packages) | `clearml_utils.py:121-126` |
-| Hyperparameters → **Overrides** | editable keys, as text | `task.connect(state, name="Overrides")` | `clearml_utils.py:135` |
-| Hyperparameters → **Resolved/…** | every final value (display only) | `Reporter.params` | `clearml_utils.py:145` |
-| Hyperparameters → **Run/…** | tile counts, data hashes, device, scheduler | `reporter.params("Run", run)` | `train.py:136` |
-| Configuration → **resolved_config** | the final config as one blob | `connect_configuration` | `clearml_utils.py:142` |
+| Execution | repo, commit, diff of tracked files, packages | ClearML automatically (+ forced packages) | `clearml_utils.py:159-165` |
+| Hyperparameters → **Overrides** | editable keys, as text | `task.connect(current, name="Overrides")` | `clearml_utils.py:197` |
+| Hyperparameters → **Resolved/…** | every final value (display only) | `Reporter.params` | `clearml_utils.py:212` |
+| Hyperparameters → **Run/…** | tile counts, data hashes, device, scheduler | `reporter.params("Run", run)` | `train.py:319` |
+| Configuration → **resolved_config** | the final config as one blob | `connect_configuration` | `clearml_utils.py:210` |
 
 **Running example:** the `Segformer-mit_b0` Task has `Overrides/architecture = segformer`, `Overrides/optimizer.lr = 1e-4`, and a `Run/scheduler = CosineAnnealingLR(T_max=30)` row.
 
@@ -109,7 +109,7 @@ task = Task.init(project_name=c.project, task_name=c.task_name, task_type=Task.T
 
 ## 1.3 Clone → edit → Enqueue: what is editable
 
-**Mechanism.** On the agent, `task.connect(state, name="Overrides")` returns the values stored on the clone, not the ones in your files. Values that differ from the base task are fed back to Hydra (`recompose`, `clearml_utils.py:99`), so Hydra rebuilds `cfg` with your edits.
+**Mechanism.** On the agent, `task.connect(current, name="Overrides")` returns the values stored on the clone, not the ones in your files. Values that differ from the base task are fed back to Hydra (`recompose`, `clearml_utils.py:139`), so Hydra rebuilds `cfg` with your edits.
 
 **Two ways to edit, and which you have.** ClearML's own Hydra binding offers (1) `Hyperparameters → Hydra` dot-notation overrides, or (2) editing the `OmegaConf` blob after setting `_allow_omegaconf_edit_` to True. `_allow_omegaconf_edit_` appears **nowhere** in your code, and your `{"hydra": False}` switches that binding off, so **neither exists in your Tasks**. You use your own **Overrides** section instead, driven by the `clearml.tunable` list in `conf/config.yaml`.
 
@@ -128,10 +128,10 @@ Hyperparameters → Overrides (on the clone)
 |---|---|---|---|
 | **Config, tunable** | `architecture`, `encoder`, `optimizer.lr`, `train.epochs`, `augment.*`, `data.clearml_dataset_id` | yes | `config.yaml`, `clearml.tunable` list |
 | **Config, NOT tunable** | `train.patience`, `train.amp`, `num_workers`, `seed`, `optimizer.name`, `loss.pos_weight`, `sweep.*`, `export.*` | no | `config.yaml` |
-| **Hardcoded in code** | scheduler `CosineAnnealingLR` | no | `module.py:132` |
-| | validation threshold 0.5 | no | `module.py:101` |
-| | early-stop / checkpoint monitor `val/iou` | no | `train.py:121,125` |
-| | `devices=1`, `num_sanity_val_steps=0`, `shuffle`, `drop_last` | no | `train.py:115,122,126` |
+| **Hardcoded in code** | scheduler `CosineAnnealingLR` | no | `module.py:179` |
+| | validation threshold 0.5 | no | `module.py:29` (`VAL_THRESHOLD`) |
+| | early-stop / checkpoint monitor `val/iou` | no | `train.py:183,185` |
+| | `devices=1`, `num_sanity_val_steps=0`, `shuffle`, `drop_last` | no | `train.py:186,173,190` |
 | **From the data** | tile counts, data hashes | n/a (display only) | `Run/…` |
 
 To make a non-tunable key editable: add it to `clearml.tunable`, then re-register the base task.
@@ -171,7 +171,7 @@ To make a non-tunable key editable: add it to `clearml.tunable`, then re-registe
 **Mechanism.** Nothing is auto-captured from TensorBoard. Lightning's `self.log` goes through your `ClearMLLogger`, which calls `report_scalar(title, series, value, epoch)`. The key `val/iou` is split at the slash into title `val`, series `iou`.
 
 ```python
-# src/training/logger.py:30-35   (called by Lightning at the end of each epoch)
+# src/training/logger.py:38-47   (called by Lightning at the end of each epoch)
 def log_metrics(self, metrics, step=None):
     it = int(metrics.get("epoch", step or 0))
     for key, value in metrics.items():
@@ -181,18 +181,18 @@ def log_metrics(self, metrics, step=None):
 
 | Scalar | Logged at | Notes |
 |---|---|---|
-| `train/loss`, `val/loss` | `module.py:71`, `:102` | epoch mean |
-| `train/lr` | `module.py:72` | decoder group only (`param_groups[0]`) |
-| `val/iou`, `f1`, `precision`, `recall` | `module.py:109-113` | mean over classes |
-| `val/iou_<class>` etc. | `module.py:110-112` | only when there are several classes |
-| `sweep/*`, `best_val_iou`, ONNX IoUs | `sweep.py:56-67`, `train.py:146` | after training |
+| `train/loss`, `val/loss` | `module.py:107`, `:143` | epoch mean |
+| `train/lr` | `module.py:108` | decoder group only (`param_groups[0]`) |
+| `val/iou`, `f1`, `precision`, `recall` | `module.py:150-155` | mean over classes |
+| `val/iou_<class>` etc. | `module.py:152-154` | only when there are several classes |
+| `sweep/*`, `best_val_iou`, ONNX IoUs | `sweep.py:71-85`, `train.py:330` | after training |
 | GPU / CPU / memory | none | ClearML automatic (`:monitor:gpu`) |
 
 **Running example:** for the single-class `Segformer-mit_b0` building model, `val/iou_<class>` is not logged, because the mean over one class is that class.
 
 **Missing:** train IoU, per-step loss, gradient norm. (The encoder learning rate was missing too; it is now added, below.)
 
-**Added (applied, `src/training/module.py:73`).** In `training_step`, right after the `train/lr` line:
+**Added (applied, `src/training/module.py:109`).** In `training_step`, right after the `train/lr` line:
 ```python
 self.log("train/lr_encoder", self.optimizers().param_groups[1]["lr"], on_step=False, on_epoch=True)
 ```
@@ -222,12 +222,12 @@ self.log("train/lr_encoder", self.optimizers().param_groups[1]["lr"], on_step=Fa
 | both flat and high | underfitting | `optimizer.lr` up, `train.freeze_encoder=false`, `encoder=mit_b1_imagenet`, `loss.dice_weight` / `loss.pos_weight`; run `label_check` | not studying hard enough, or wrong textbook |
 | spikes or NaN | unstable | `optimizer.lr` down (1e-4 → 5e-5), `train.batch_size` up | steps too big |
 | one class low in `val/iou_<class>` | weak class (multi-class only) | `loss=<class>` group, `loss.pos_weight`, `architecture` (SegFormer predicts at 1/4 resolution, which hurts thin roads) | one subject failing |
-| `train/lr` flat at 1e-4 | scheduler not stepping | code: `module.py:132` (not editable in the UI) | the dimmer stuck on |
+| `train/lr` flat at 1e-4 | scheduler not stepping | code: `module.py:179` (not editable in the UI) | the dimmer stuck on |
 | Monitor: GPU utilisation low, CPU busy | data-loading bottleneck | `train.batch_size` up; `train.num_workers` (config.yaml: 4) is **not** tunable | the chef waits for ingredients |
 
 `train.patience` and `train.amp` are not tunable either.
 
-**Check your understanding.** `train/lr` is a flat line at 1e-4 for all 30 epochs. Which key do you change in the clone? *Answer:* None. It is hardcoded in `module.py:132`; you must change code.
+**Check your understanding.** `train/lr` is a flat line at 1e-4 for all 30 epochs. Which key do you change in the clone? *Answer:* None. It is hardcoded in `module.py:179`; you must change code.
 
 ## 2.3 Worked example (hand-checkable)
 
@@ -266,7 +266,7 @@ Each step says what to **expect before you do it**, then what to compare.
 
 1. **Minutes 0-2: look.** Open the `Segformer-mit_b0` base task. Read *Execution*, *Hyperparameters* (Overrides, Resolved, Run), *Configuration → resolved_config*. *Expect:* no `Hydra` section; a commit id; `Run/scheduler = CosineAnnealingLR(T_max=30)`.
 2. **Minutes 2-5: correct clone.** Clone it. In Overrides set `train.epochs=2`, `architecture=unet`, `encoder=resnet34_imagenet`, `optimizer.lr=3e-4`. Enqueue to `kaggle`. *Expect:* the agent log prints `[clearml] config recomposed with remote overrides: {...}`; `Resolved/architecture = unet`.
-3. **Minutes 5-8: deliberate mistake.** Clone again, leave Overrides alone. In *Configuration → resolved_config* change `lr` to `0.01`, save, enqueue. *Expect:* no recompose line, and `train/lr` starts at the original 1e-4, not 0.01. The edit silently does nothing because of `ignore_remote_overrides=True` (`clearml_utils.py:143`). I have not verified whether the blob itself is overwritten, so judge by `train/lr`.
+3. **Minutes 5-8: deliberate mistake.** Clone again, leave Overrides alone. In *Configuration → resolved_config* change `lr` to `0.01`, save, enqueue. *Expect:* no recompose line, and `train/lr` starts at the original 1e-4, not 0.01. The edit silently does nothing because of `ignore_remote_overrides=True` (`clearml_utils.py:211`). I have not verified whether the blob itself is overwritten, so judge by `train/lr`.
 4. **Minutes 8-10: read the curves.** Open Scalars for both runs, use Compare, and apply section 2.3 by hand.
 
 Without a running agent, steps 2-3 stay "Pending". Use your Kaggle agent or a local `clearml-agent daemon --queue <q> --foreground`.

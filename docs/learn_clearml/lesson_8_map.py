@@ -9,7 +9,7 @@ LESSONS = [                                   # (pattern in the code, lesson num
     (r"\.connect\(|connect_configuration\(|update_parameters\(", 3, "settings"),
     (r"upload_artifact\(|\.artifacts\[|StorageManager", 4, "files"),
     (r"ClearMLDataset\.get\(|Dataset\.create\(|Dataset\.get\(|list_files\(", 5, "data"),
-    (r"PipelineController\(|add_step\(|mark_failed\(|sys\.exit\(2\)|Task\.get_tasks\(", 7, "pipelines and gates"),
+    (r"PipelineController\(|add_step\(|mark_failed\(|sys\.exit\(|Task\.get_tasks\(", 7, "pipelines and gates"),
 ]
 FILES = ["src/common/clearml_utils.py", "src/training/train.py", "src/training/logger.py", "src/data/tiles.py",
          "src/data/upload.py", "src/data/scenes.py", "src/orchestration/pipeline.py", "src/gates/serve_gate.py"]

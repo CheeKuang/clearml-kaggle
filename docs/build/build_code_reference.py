@@ -63,13 +63,14 @@ in `conf/data/<class>.yaml` (1 for a per-class model, 4 for `data=loveda`), and 
    `protobuf<6` pins that keep ONNX export working next to Kaggle's system protobuf 5.
 3. **`Task.init`** creates a new task every time (`reuse_last_task_id=False`), with Hydra's automatic logging off,
    because Hydra stays the only place settings come from.
-4. **`state`**: the current value of every key in `clearml.tunable`, as text. For a config group such as `data`, the
-   value is the chosen file name (`road`), not its contents.
-5. **`task.connect(state, name="Overrides")`**: on your computer it gives the same values back; on an agent it gives
-   the values the UI or the pipeline wrote into the clone. The code compares against a copy (`original`) because
-   `connect()` changes the dict it is given.
-6. **Different?** Then `recompose` builds the Hydra config again with those values (next excerpt).
-7. The final config is stored on the task (`connect_configuration`), plus the class names and tags.
+4. **`_tunable_values`**: the current value of every key in `clearml.tunable`, as text. For a config group such as
+   `data`, the value is the chosen file name (`road`), not its contents.
+5. **`task.connect(current, name="Overrides")`** (in `_apply_remote_overrides`): on your computer it gives the same
+   values back; on an agent it gives the values the UI or the pipeline wrote into the clone. The code compares against
+   a copy (`before`) because `connect()` changes the dict it is given.
+6. **Different?** Then `recompose` builds the Hydra config again with only the changed values (next excerpt).
+7. `_record_final_config` stores the final config on the task (`connect_configuration`), plus the class names and
+   tags.
 8. Only if you asked for it: `execute_remotely` sends this run to a queue."""),
 
     ("Turning ClearML values back into Hydra overrides (`_fmt`, `_quote`, `recompose`)",
