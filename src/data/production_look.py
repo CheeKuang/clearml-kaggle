@@ -29,7 +29,8 @@ def _jitter(x: torch.Tensor, a) -> torch.Tensor:
 
 def _haze(x: torch.Tensor, strength: float, gradient: bool) -> torch.Tensor:
     """Blend toward a light, slightly blue-grey "air" colour; with `gradient`, stronger toward one side of the tile."""
-    air = torch.tensor([_u(0.60, 0.76), _u(0.66, 0.80), _u(0.76, 0.92)], dtype=x.dtype).view(3, 1, 1)   # blue-grey, as in the Singapore tiles
+    # blue-grey, as in the Singapore tiles
+    air = torch.tensor([_u(0.60, 0.76), _u(0.66, 0.80), _u(0.76, 0.92)], dtype=x.dtype).view(3, 1, 1)
     t = torch.full_like(x[:1], strength)
     if gradient:
         h, w = x.shape[-2:]
@@ -61,8 +62,11 @@ def _soft(m: torch.Tensor, sigma: float) -> torch.Tensor:
     g = torch.exp(-((torch.arange(k) - k // 2) ** 2) / (2 * sigma ** 2))
     g = (g / g.sum()).to(m.dtype)
     c = m.shape[0]                                                  # each channel on its own (groups=c)
-    m = F.conv2d(F.pad(m[None], (k // 2, k // 2, 0, 0), mode="replicate"), g.view(1, 1, 1, k).repeat(c, 1, 1, 1), groups=c)
-    return F.conv2d(F.pad(m, (0, 0, k // 2, k // 2), mode="replicate"), g.view(1, 1, k, 1).repeat(c, 1, 1, 1), groups=c)[0]
+    # a separable Gaussian: blur along the rows, then along the columns (edges repeated, not zero-padded)
+    m = F.conv2d(F.pad(m[None], (k // 2, k // 2, 0, 0), mode="replicate"),
+                 g.view(1, 1, 1, k).repeat(c, 1, 1, 1), groups=c)
+    return F.conv2d(F.pad(m, (0, 0, k // 2, k // 2), mode="replicate"),
+                    g.view(1, 1, k, 1).repeat(c, 1, 1, 1), groups=c)[0]
 
 
 def _shadows(x: torch.Tensor, a) -> torch.Tensor:
@@ -72,7 +76,7 @@ def _shadows(x: torch.Tensor, a) -> torch.Tensor:
     m = torch.zeros(1, h, w, dtype=x.dtype)
     for _ in range(int(torch.randint(1, a.max_shadows + 1, (1,)))):
         cy, cx, ang = _u(0, h), _u(0, w), _u(0, math.pi)
-        lh, lw = _u(15, h / 6), _u(8, w / 12)                      # half-lengths: shadows next to buildings, not big boxes
+        lh, lw = _u(15, h / 6), _u(8, w / 12)            # half-lengths: shadows next to buildings, not big boxes
         u = (xx - cx) * math.cos(ang) + (yy - cy) * math.sin(ang)
         v = -(xx - cx) * math.sin(ang) + (yy - cy) * math.cos(ang)
         m = torch.maximum(m, ((u.abs() < lh) & (v.abs() < lw)).to(x.dtype)[None])

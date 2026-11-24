@@ -10,7 +10,8 @@ from omegaconf import DictConfig
 def build_model(cfg: DictConfig) -> nn.Module:
     """cfg.model = {_target_: smp.create_model, arch, encoder_name, encoder_weights, in_channels, classes, ...}.
     `pretrain.source` smp: create_model already loaded the weights; local / torchgeo: they replace the encoder's."""
-    model = instantiate(cfg.model, _convert_="all") # construct the model using Hydra's instantiate and convert all to plain python so smp can understand
+    # construct the model using Hydra's instantiate and convert all to plain python so smp can understand
+    model = instantiate(cfg.model, _convert_="all")
     pre = cfg.get("pretrain") # get the pretrain configuration if it exists example unet 
     source = pre.source if pre is not None else None
     if source == "local":       # offline-safe: a file made by `python -m src.export_weights`

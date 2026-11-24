@@ -11,6 +11,11 @@ Not covered: image decoding, alpha masking, winner-take-all, colouring and PNG e
 
 cover if the model is able to run on chisel server with the specified resource limits and request patterns. before and after training
 
+Words used below:
+  request     one call to the server: --tiles tiles, each run through EVERY model (the server's 4 classes)
+  in flight   jobs submitted to the thread pool and not finished yet (the server caps them)
+  peak RSS    the most memory this process held at once (resident set size), in GiB
+  p95         the 95th percentile: 95 % of the requests were at least this fast
 """
 from __future__ import annotations
 
@@ -29,49 +34,60 @@ from serving.postprocess_semantic import postprocess_semantic_masks
 
 from ..common.envinfo import cgroup_limits, peak_rss_gib
 
+DEFAULT_THRESHOLD = 0.5                      # when a model has no sidecar threshold
+GATE_FAILED_EXIT_CODE = 2
+
 
 class Model:
+    """One ONNX file loaded the way the Chisel server loads it (server.py, ONNXModel), with its sidecar threshold.
+    `seconds` collects how long each run took."""
+
     def __init__(self, path: Path, intra: int):
-        o = ort.SessionOptions()
-        o.enable_mem_pattern, o.enable_cpu_mem_arena = True, False      # as in the server: memory goes back at once
-        o.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        o.intra_op_num_threads, o.inter_op_num_threads = intra, 1
+        options = ort.SessionOptions()
+        options.enable_mem_pattern, options.enable_cpu_mem_arena = True, False   # as in the server: memory goes back at once
+        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        options.intra_op_num_threads, options.inter_op_num_threads = intra, 1
         self.name = path.stem
-        self.session = ort.InferenceSession(str(path), sess_options=o, providers=["CPUExecutionProvider"])
+        self.session = ort.InferenceSession(str(path), sess_options=options, providers=["CPUExecutionProvider"])
         self.input = self.session.get_inputs()[0].name
         self.outputs = [x.name for x in self.session.get_outputs()]
-        side = path.with_suffix(".onnx.json")
-        self.threshold = (json.loads(side.read_text()).get("threshold") if side.exists() else None) or 0.5
+        sidecar = path.with_suffix(".onnx.json")
+        threshold = json.loads(sidecar.read_text()).get("threshold") if sidecar.exists() else None
+        self.threshold = threshold or DEFAULT_THRESHOLD
         self.lock, self.seconds = threading.Lock(), []
 
     def predict(self, tensor: np.ndarray, size: int):
+        """One tile through the model, then the server's post-processing: a 0/255 mask of size x size."""
         with self.lock:                                                 # one run at a time per model, like the server
-            t0 = time.perf_counter()
-            out = self.session.run(self.outputs, {self.input: tensor})
-            self.seconds.append(time.perf_counter() - t0)
-        return postprocess_semantic_masks(out, (size, size), 1.0, (0.0, 0.0), size, self.threshold)
+            start = time.perf_counter()
+            outputs = self.session.run(self.outputs, {self.input: tensor})
+            self.seconds.append(time.perf_counter() - start)
+        return postprocess_semantic_masks(outputs, (size, size), 1.0, (0.0, 0.0), size, self.threshold)
 
 
 def request(models, tiles: int, size: int, pool, max_inflight: int) -> float:
     """One request = `tiles` tiles x every model, submitted with the server's in-flight limit."""
     rng = np.random.default_rng(0)
-    t0, inflight = time.perf_counter(), set()
+    start, inflight = time.perf_counter(), set()
     for _ in range(tiles):
         tile = rng.integers(0, 255, (size, size, 3), dtype=np.uint8)                       # BGR like cv2
+        # BGR -> RGB, /255, HWC -> (1, C, H, W): the server's preprocess for a full 1280 tile
         tensor = np.ascontiguousarray(tile[:, :, ::-1].astype(np.float32).transpose(2, 0, 1)[None] / 255.0)
-        for m in models:
-            inflight.add(pool.submit(m.predict, tensor, size))
-            if len(inflight) >= max_inflight:
+        for model in models:
+            inflight.add(pool.submit(model.predict, tensor, size))
+            if len(inflight) >= max_inflight:                    # wait for one to finish before adding more
                 done, inflight = cf.wait(inflight, return_when=cf.FIRST_COMPLETED)
-                for f in done:
-                    f.result()
-    for f in cf.as_completed(inflight):
-        f.result()
-    return time.perf_counter() - t0
+                for job in done:
+                    job.result()
+    for job in cf.as_completed(inflight):
+        job.result()
+    return time.perf_counter() - start
 
 
 def measure(files: list[Path], tiles: int = 1, size: int = 1280, repeats: int = 3, workers: int = 2,
             intra: int = 2) -> dict:
+    """Load every model into this process, run one warm-up request, then `repeats` timed requests.
+    Returns timings, peak memory, busy CPU cores and the container's limits (cgroup), if any."""
     models = [Model(f, intra) for f in files]
     print(f"[serve] loaded {[m.name for m in models]}; peak RSS after load {peak_rss_gib():.2f} GiB", flush=True)
     limit = max(workers * 2, len(models))
@@ -79,21 +95,25 @@ def measure(files: list[Path], tiles: int = 1, size: int = 1280, repeats: int = 
         request(models, 1, size, pool, limit)                                               # warm-up
         for m in models:
             m.seconds.clear()
-        walls, cpu0, w0 = [], time.process_time(), time.perf_counter()
+        walls, cpu_start, wall_start = [], time.process_time(), time.perf_counter()
         for i in range(repeats):
             walls.append(request(models, tiles, size, pool, limit))
-            print(f"[serve] request {i + 1}/{repeats} ({tiles} tile(s) x {len(models)} models): {walls[-1]:.2f}s", flush=True)
-        busy = (time.process_time() - cpu0) / (time.perf_counter() - w0)
+            print(f"[serve] request {i + 1}/{repeats} ({tiles} tile(s) x {len(models)} models): {walls[-1]:.2f}s",
+                  flush=True)
+        # CPU seconds used per wall second = how many cores were busy on average
+        busy = (time.process_time() - cpu_start) / (time.perf_counter() - wall_start)
     cg_cpu, cg_mem = cgroup_limits()
     return {"models": [m.name for m in models], "tiles_per_request": tiles, "size": size,
             "request_mean_s": float(np.mean(walls)), "request_p95_s": float(np.percentile(walls, 95)),
             "per_model_mean_s": {m.name: float(np.mean(m.seconds)) for m in models},
-            "peak_rss_gib": peak_rss_gib(), "cpu_cores_busy": busy, "threads_in_use": min(workers, len(models)) * intra,
+            "peak_rss_gib": peak_rss_gib(), "cpu_cores_busy": busy,
+            "threads_in_use": min(workers, len(models)) * intra,
             "cgroup_cpus": cg_cpu, "cgroup_mem_gib": cg_mem, "host_cpus": os.cpu_count()}
 
 
 def evaluate(res: dict, cpu_limit: float, memory_limit_gib: float, max_request_s: float | None) -> dict:
-    """Add `violations`, `warnings` and `passed` to a measure() result."""
+    """Add `violations`, `warnings` and `passed` to a measure() result. A limit is broken only when the value is
+    ABOVE it (equal passes). Missing container limits are warnings, not violations."""
     warnings, violations = [], []
     if res["cgroup_cpus"] is None:
         warnings.append("no CPU cgroup limit detected: not inside the production envelope")
@@ -104,7 +124,8 @@ def evaluate(res: dict, cpu_limit: float, memory_limit_gib: float, max_request_s
     if res["peak_rss_gib"] > memory_limit_gib:
         violations.append(f"peak_rss {res['peak_rss_gib']:.2f} GiB > {memory_limit_gib} GiB")
     if max_request_s is not None and res["request_p95_s"] > max_request_s:
-        violations.append(f"request p95 {res['request_p95_s']:.2f}s > {max_request_s}s for {res['tiles_per_request']} tile(s)")
+        violations.append(f"request p95 {res['request_p95_s']:.2f}s > {max_request_s}s "
+                          f"for {res['tiles_per_request']} tile(s)")
     return {**res, "passed": not violations, "violations": violations, "warnings": warnings}
 
 
@@ -123,9 +144,9 @@ def main():
     ap.add_argument("--out", default=None, help="write the result json here")
     a = ap.parse_args()
 
-    p = Path(a.models)
-    if not (files := sorted(p.glob("*.onnx")) if p.is_dir() else [p]):
-        raise SystemExit(f"no .onnx files in {p}")
+    models_path = Path(a.models)
+    if not (files := sorted(models_path.glob("*.onnx")) if models_path.is_dir() else [models_path]):
+        raise SystemExit(f"no .onnx files in {models_path}")
     res = evaluate(measure(files, a.tiles, a.size, a.repeats, a.workers, a.intra),
                    a.cpu_limit, a.memory_limit_gib, a.max_request_s)
     print(json.dumps(res, indent=2))
@@ -133,7 +154,7 @@ def main():
         Path(a.out).write_text(json.dumps(res, indent=2))
     if res["violations"] and a.mode == "gate":
         print(f"SERVE GATE FAILED: {'; '.join(res['violations'])}")
-        raise SystemExit(2)
+        raise SystemExit(GATE_FAILED_EXIT_CODE)
 
 
 if __name__ == "__main__":

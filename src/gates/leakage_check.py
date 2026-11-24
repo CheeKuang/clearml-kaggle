@@ -35,7 +35,8 @@ def check_leakage(train_val_files, test_files, mode: str) -> dict:
 def gate_leakage(cfg: DictConfig, task, reporter: Reporter, out_dir: Path) -> dict:
     train_id, test_id = cfg.data.get("clearml_dataset_id"), cfg.data.get("clearml_test_dataset_id")
     if not train_id or not test_id:
-        raise SystemExit("leakage_check needs data.clearml_dataset_id (train/val) and data.clearml_test_dataset_id (frozen test)")
+        raise SystemExit("leakage_check needs data.clearml_dataset_id (train/val) "
+                         "and data.clearml_test_dataset_id (frozen test)")
     result = check_leakage(dataset_files(train_id), dataset_files(test_id), cfg.leakage.mode)
     result.update(train_val_dataset=train_id, test_dataset=test_id)
     reporter.single("leakage_shared_scenes", result["shared_scenes"])
@@ -47,9 +48,11 @@ def gate_leakage(cfg: DictConfig, task, reporter: Reporter, out_dir: Path) -> di
     print(f"[leakage] {result['test_scenes']} test scenes, {result['train_val_scenes']} train/val scenes, "
           f"{result['shared_scenes']} shared (mode {result['mode']})", flush=True)
     if result["leaked"]:
-        print(f"[leakage] shared scenes: {result['shared'][:20]}{' ...' if result['shared_scenes'] > 20 else ''}", flush=True)
+        more = " ..." if result["shared_scenes"] > 20 else ""
+        print(f"[leakage] shared scenes: {result['shared'][:20]}{more}", flush=True)
     if result["failed"]:
-        fail_gate(task, "leakage_check", f"{result['shared_scenes']} scene(s) are in both train/val and test: {result['shared'][:5]}")
+        fail_gate(task, "leakage_check",
+                  f"{result['shared_scenes']} scene(s) are in both train/val and test: {result['shared'][:5]}")
     return result
 
 

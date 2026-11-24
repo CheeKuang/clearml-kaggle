@@ -64,7 +64,8 @@ def main():
         if a.mode == "labels":
             print(f"{split}: {len(r)} tiles; mean pixel share per id 0..7: " + " ".join(f"{x:.3f}" for x in r.mean(0)))
         else:
-            print(f"{split}: {len(r)} tiles, mean building ratio {r.mean():.3f}, without buildings {int((r == 0).sum())}")
+            print(f"{split}: {len(r)} tiles, mean building ratio {r.mean():.3f}, "
+                  f"without buildings {int((r == 0).sum())}")
     # how the split was made; uploaded with the data, so the ClearML Dataset carries it and every train Task logs it
     (out / "split.json").write_text(json.dumps({
         "method": "random per tile", "src": str(src), "mode": a.mode, "val_frac": a.val_frac, "seed": a.seed,

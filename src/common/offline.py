@@ -57,7 +57,8 @@ def apply(cfg: DictConfig) -> DictConfig:
             cfg.clearml.execute_remotely = False
             changes.append("clearml.execute_remotely=false")
         changes += _local_weights(cfg)
-    print(f"[offline] CHISEL_OFFLINE={os.environ['CHISEL_OFFLINE']} ({'ClearML offline recording' if m == 'record' else 'no ClearML'})"
+    what = "ClearML offline recording" if m == "record" else "no ClearML"
+    print(f"[offline] CHISEL_OFFLINE={os.environ['CHISEL_OFFLINE']} ({what})"
           f"; config changes: {changes or 'none'}", flush=True)
     return cfg
 
