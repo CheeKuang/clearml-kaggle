@@ -1,11 +1,25 @@
-"""python -m src.training.train [hydra overrides]   (Lightning, ClearML as the only tracker)
+"""Train ONE segmentation model, then export it for the Chisel server.
 
-A run: init_clearml -> optional preflight gate -> training -> TTA x threshold sweep -> ONNX + shrunk ONNX + sidecar
--> check both files through the server's path -> metadata.json -> artifacts. Files land in the Hydra output dir;
-ClearML also captures best.ckpt as an output Model.
-What the config cannot tell (data and weight hashes, tile counts, device, file hashes) goes to Hyperparameters -> Run;
-the final config goes to Hyperparameters -> Resolved (both display only; edit "Overrides" to change a run).
-Register the base task with NO extra arguments: they are baked into every clone (docs/GUIDE.md).
+    python -m src.training.train [hydra overrides]        e.g.  data=oem_road loss=road train.epochs=2
+
+What a run does, in order (each step is a numbered block in main() at the bottom of this file):
+  1. Build the final config: Hydra's config, then offline mode, then the settings a ClearML clone changed.
+  2. Find the data and record exactly which files and which code this run uses.
+  3. Build the data loaders, the model and the Lightning trainer.
+  4. Train (or continue a stopped run), then reload the epoch with the best val/iou.
+  5. Choose the threshold, then export the ONNX files the server loads.
+  6. Write metadata.json and upload everything to ClearML.
+
+Words used below:
+  sidecar      road.onnx.json, the small file next to road.onnx; the server reads the threshold from it
+  shrunk       the same ONNX with its weights stored as int8 (about 4x smaller): the file production gets
+  TTA          test-time augmentation: average the model over flipped / rotated copies (the server does none)
+  provenance   where a result came from: commit, packages, data hashes, task id
+
+Files land in the Hydra output folder (outputs/<date>/<time>/); ClearML also keeps best.ckpt as an output Model.
+Facts the config cannot tell (data hashes, tile counts, device, file hashes) go to Hyperparameters -> Run; the final
+config goes to Hyperparameters -> Resolved. Both are display only: edit "Overrides" to change a run.
+Register the base task with NO extra arguments, because they are baked into every clone (docs/GUIDE.md).
 Exit code 2 = a gate failed.
 """
 from __future__ import annotations
@@ -32,152 +46,301 @@ from .metadata import data_fingerprint, sha256_state, write_metadata
 from .module import SegModule
 from .sweep import report_sweep, run_sweep
 
-
-def apply_init_and_freeze(module, cfg):
-    """train.init_from: load weights (the encoder only, or everything) from a trained checkpoint into this fresh model;
-    train.freeze_encoder: stop training the encoder. Both print what they did, so the log shows what a run really started from."""
-    src = cfg.train.get("init_from")
-    if src:
-        if str(src).startswith(("http://", "https://", "s3://", "gs://")):
-            from clearml import StorageManager
-            src = StorageManager.get_local_copy(str(src))
-        state = torch.load(src, map_location="cpu", weights_only=False)["state_dict"]
-        prefix = "model.encoder." if cfg.train.get("init_part", "encoder") == "encoder" else "model."
-        part = {k[len(prefix):]: v for k, v in state.items() if k.startswith(prefix)}
-        target = module.model.encoder if prefix == "model.encoder." else module.model
-        have = set(target.state_dict())
-        missing, unexpected = have - set(part), set(part) - have        # counted here: smp's encoder load_state_dict returns nothing
-        target.load_state_dict(part, strict=False)
-        print(f"[init] loaded {len(part)} tensors ({cfg.train.get('init_part', 'encoder')}) from {src}; missing {len(missing)}, unexpected {len(unexpected)}", flush=True)
-        extra = {k for k in unexpected if not k.startswith("fc.")}      # ResNet encoders in smp drop their unused classifier ("fc.*")
-        if not part or missing or extra:
-            raise RuntimeError(f"init_from does not match this model (wrong architecture or encoder?): {len(missing)} missing, {len(extra)} unexpected tensors")
-    if cfg.train.get("freeze_encoder"):
-        for p in module.model.encoder.parameters():
-            p.requires_grad = False
-        n_train = sum(p.numel() for p in module.parameters() if p.requires_grad)
-        print(f"[freeze] encoder frozen: {n_train / 1e6:.2f} M of {sum(p.numel() for p in module.parameters()) / 1e6:.2f} M parameters will train", flush=True)
+REMOTE_PREFIXES = ("http://", "https://", "s3://", "gs://")    # a path starting like this is downloaded first
+DEFAULT_THRESHOLD = 0.5                                       # used to score the ONNX files when no sweep ran
 
 
-def write_run_config(cfg, prov: dict, folder: Path) -> Path:
-    """run_config/{config.yaml, provenance.json}: the config this run REALLY used (after ClearML Overrides; the Hydra
-    snapshot in .hydra/ is from before them) and the commit, packages and data sha256. Download the artifact, unzip,
-    and run it anywhere:  python -m src.training.train --config-dir <folder> --config-name config"""
-    folder.mkdir(parents=True, exist_ok=True)
-    OmegaConf.save(cfg, folder / "config.yaml", resolve=True)
-    (folder / "provenance.json").write_text(json.dumps(prov, indent=2))
-    return folder
+# ---------------------------------------------------------------------------------------------------------------------
+# Small helpers
+# ---------------------------------------------------------------------------------------------------------------------
+
+def local_path(path_or_url):
+    """A file on this machine for `path_or_url`.
+
+    A URL (the ClearML files server, S3, GCS) is downloaded into the ClearML cache with this machine's credentials.
+    A local path is returned unchanged."""
+    if str(path_or_url).startswith(REMOTE_PREFIXES):
+        from clearml import StorageManager
+
+        return StorageManager.get_local_copy(str(path_or_url))
+    return path_or_url
 
 
 def upload(task, **artifacts):
+    """Attach each file to the ClearML task: upload(task, metadata=path) -> artifact "metadata".
+    Does nothing when ClearML is off (task is None)."""
     if task:
-        for name, obj in artifacts.items():
-            task.upload_artifact(name, artifact_object=str(obj))
+        for name, path in artifacts.items():
+            task.upload_artifact(name, artifact_object=str(path))
 
 
-def export_for_server(cfg, task, reporter, module, df, root: Path, out_dir: Path) -> dict:
-    """ONNX for the Chisel server: RGB/255 in, sigmoid probabilities out, threshold = best at TTA "none".
-    Then the shrunk copy (the production file), provenance in the sidecar, and the IoU of both through the server's
-    path. Returns the sidecar's "files" block ({} when export is off)."""
-    e, names = cfg.export.onnx, class_names(cfg.data)
-    single = len(names) == 1
-    thr = threshold_from_rows(df.to_dict("records"), cfg.sweep.metric, names[0]) if df is not None and single else None
-    onnx_path = out_dir / "onnx" / f"{names[0] if single else 'model'}.onnx"
-    export_model(module.model, onnx_path, names, e.size, threshold=thr,
+def param_count(module, trainable_only: bool = False) -> int:
+    """Number of weights in the model (only the ones that will be trained, if asked)."""
+    return sum(p.numel() for p in module.parameters() if p.requires_grad or not trainable_only)
+
+
+def warn_if_data_not_pinned(cfg, root: Path) -> None:
+    """A ClearML run that reads a local folder cannot be repeated on another machine: say so."""
+    if cfg.clearml.enabled and not offline.mode() and not cfg.data.get("clearml_dataset_id"):
+        print(f"[reproducibility] WARNING: data.clearml_dataset_id is null, so this run reads the local folder {root} "
+              "and a ClearML clone on another machine will not get the same data. "
+              "Pass data.clearml_dataset_id=<id>.", flush=True)
+
+
+def read_split(root: Path) -> dict | None:
+    """<root>/split.json: how the dataset was split (written by src/data/prepare_oem.py). None for older datasets."""
+    path = root / "split.json"
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def write_run_config(cfg, provenance: dict, folder: Path) -> Path:
+    """run_config/{config.yaml, provenance.json}: the config this run REALLY used and where it came from.
+
+    It is written after the ClearML Overrides (the Hydra copy in .hydra/ is from before them), so it is the one to
+    trust. Download the artifact, unzip, and run it anywhere:
+        python -m src.training.train --config-dir <folder> --config-name config"""
+    folder.mkdir(parents=True, exist_ok=True)
+    OmegaConf.save(cfg, folder / "config.yaml", resolve=True)
+    (folder / "provenance.json").write_text(json.dumps(provenance, indent=2))
+    return folder
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Starting weights: train.init_from and train.freeze_encoder
+# ---------------------------------------------------------------------------------------------------------------------
+
+def load_starting_weights(module, cfg) -> None:
+    """train.init_from: copy weights from a trained checkpoint into this fresh model.
+
+    train.init_part chooses how much: "encoder" (the default) or "all" (the whole network). The run then starts
+    fresh (epoch 0, new optimizer); to CONTINUE a run use train.resume_from instead. Fails loudly when the
+    checkpoint does not fit this model, so a wrong architecture is never silently half-loaded."""
+    source = cfg.train.get("init_from")
+    if not source:
+        return
+    source = local_path(source)
+    checkpoint_weights = torch.load(source, map_location="cpu", weights_only=False)["state_dict"]
+
+    # In a Lightning checkpoint the network's weights are named "model.<...>", the encoder's "model.encoder.<...>".
+    part_name = cfg.train.get("init_part", "encoder")
+    whole_network = part_name != "encoder"
+    prefix = "model." if whole_network else "model.encoder."
+    target = module.model if whole_network else module.model.encoder
+    weights = {name[len(prefix):]: w for name, w in checkpoint_weights.items() if name.startswith(prefix)}
+
+    # Compare the names ourselves: smp's encoder load_state_dict does not report what it skipped.
+    expected = set(target.state_dict())
+    missing, unexpected = expected - set(weights), set(weights) - expected
+    target.load_state_dict(weights, strict=False)
+    print(f"[init] loaded {len(weights)} tensors ({part_name}) from {source}; "
+          f"missing {len(missing)}, unexpected {len(unexpected)}", flush=True)
+
+    # ResNet encoders in smp drop their unused classifier ("fc.*"), so those names are allowed to be left over.
+    really_unexpected = {name for name in unexpected if not name.startswith("fc.")}
+    if not weights or missing or really_unexpected:
+        raise RuntimeError(f"init_from does not match this model (wrong architecture or encoder?): "
+                           f"{len(missing)} missing, {len(really_unexpected)} unexpected tensors")
+
+
+def freeze_encoder_if_asked(module, cfg) -> None:
+    """train.freeze_encoder: the encoder's weights stop learning; only the decoder trains.
+    (SegModule unfreezes it again at train.unfreeze_at_epoch, if that is set.)"""
+    if not cfg.train.get("freeze_encoder"):
+        return
+    for p in module.model.encoder.parameters():
+        p.requires_grad = False
+    trainable, total = param_count(module, trainable_only=True), param_count(module)
+    print(f"[freeze] encoder frozen: {trainable / 1e6:.2f} M of {total / 1e6:.2f} M parameters will train",
+          flush=True)
+
+
+def apply_init_and_freeze(module, cfg) -> None:
+    """Both of the above, in this order. Each prints what it did, so the log shows what a run really started from."""
+    load_starting_weights(module, cfg)
+    freeze_encoder_if_asked(module, cfg)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Data loaders, trainer, and the record of the run
+# ---------------------------------------------------------------------------------------------------------------------
+
+def make_loaders(cfg, root: Path, device: str) -> tuple[DataLoader, DataLoader]:
+    """Train loader (augmented, shuffled, last incomplete batch dropped) and val loader (as is)."""
+    loader_args = dict(batch_size=cfg.train.batch_size, num_workers=cfg.train.num_workers,
+                       pin_memory=device == "cuda")
+    train_tiles = TileDataset(root, cfg.data.splits.train, cfg, augment=True)
+    val_tiles = TileDataset(root, cfg.data.splits.val, cfg)
+    train_loader = DataLoader(train_tiles, shuffle=True, drop_last=True, **loader_args)
+    val_loader = DataLoader(val_tiles, **loader_args)
+    return train_loader, val_loader
+
+
+def build_trainer(cfg, task, out_dir: Path, device: str):
+    """The Lightning Trainer. It keeps ONE checkpoint, the epoch with the best val/iou, and stops early after
+    train.patience epochs without a new best. Mixed precision (faster, less memory) only on an NVIDIA GPU.
+    Returns (trainer, checkpoint_keeper, precision)."""
+    precision = "16-mixed" if cfg.train.amp and device == "cuda" else 32
+    checkpoint_keeper = ModelCheckpoint(dirpath=out_dir / "checkpoints", filename="best",
+                                        monitor="val/iou", mode="max", save_top_k=1)
+    early_stop = EarlyStopping("val/iou", mode="max", patience=cfg.train.patience)
+    trainer = L.Trainer(max_epochs=cfg.train.epochs, accelerator="auto", devices=1, precision=precision,
+                        deterministic="warn" if cfg.train.deterministic else None,
+                        logger=ClearMLLogger(task) if task else False,
+                        callbacks=[checkpoint_keeper, early_stop],
+                        default_root_dir=out_dir, enable_progress_bar=False, num_sanity_val_steps=0)
+    return trainer, checkpoint_keeper, precision
+
+
+def describe_run(cfg, data: dict, split: dict | None, train_loader, module, trainer, precision) -> dict:
+    """The facts of this run that the config cannot tell, in one flat dict (the [run] line of the log).
+
+    Tile counts and hashes per split, how the split was made, model size, a hash of the starting weights, and the
+    device. Shown in ClearML under Hyperparameters -> Run, so two runs can be compared side by side."""
+    run = {f"{split_name}_tiles": info["tiles"] for split_name, info in data.items()}
+    run.update({f"{split_name}_sha256": info["sha256"] for split_name, info in data.items()})
+    if split:
+        run.update({f"split.{key}": value for key, value in flatten(split).items()})
+    else:
+        run["split"] = "not recorded (dataset made before split.json); see the per-split sha256"
+    run.update({
+        "steps_per_epoch": len(train_loader),
+        "model_params": param_count(module),
+        "encoder_init_sha256": sha256_state(module.model.encoder.state_dict()),     # the pretrained starting point
+        "model_init_sha256": sha256_state(module.model.state_dict()),
+        "scheduler": f"CosineAnnealingLR(T_max={cfg.train.epochs})",
+        "device": str(trainer.strategy.root_device),
+        "precision": str(precision),
+        "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
+    })
+    return run
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# After training: threshold sweep and export for the Chisel server
+# ---------------------------------------------------------------------------------------------------------------------
+
+def sweep_thresholds(cfg, module, root: Path, device: str, reporter):
+    """Score the trained model on the sweep split for every TTA set x threshold (src/training/sweep.py).
+    Returns (sweep_table, best_row), or (None, None) when sweep.enabled is false."""
+    if not cfg.sweep.enabled:
+        return None, None
+    sweep_tiles = TileDataset(root, cfg.data.splits[cfg.sweep.split], cfg)
+    sweep_loader = DataLoader(sweep_tiles, batch_size=cfg.train.batch_size, num_workers=cfg.train.num_workers)
+    sweep_table, best_row = run_sweep(module, sweep_loader, cfg, device)
+    report_sweep(reporter, sweep_table, best_row, cfg.sweep.metric)
+    return sweep_table, best_row
+
+
+def export_for_server(cfg, task, reporter, module, sweep_table, root: Path, out_dir: Path) -> dict:
+    """Write the files the Chisel server loads, and check them the way the server runs them.
+
+      onnx/<class>.onnx          the model: RGB/255 in, sigmoid probabilities out, 1280 x 1280
+      onnx/shrunk/<class>.onnx   the same with int8 weights: the file production gets
+      onnx/<class>.onnx.json     the sidecar: classes, threshold, sha256 of both files, task id, commit, scores
+    Returns the sidecar's "files" block."""
+    export_cfg, names = cfg.export.onnx, class_names(cfg.data)
+    one_class = len(names) == 1
+
+    # The threshold the server will use: the best sweep row WITHOUT TTA, because the server does no TTA.
+    threshold = None
+    if sweep_table is not None and one_class:
+        threshold = threshold_from_rows(sweep_table.to_dict("records"), cfg.sweep.metric, names[0])
+
+    onnx_path = out_dir / "onnx" / f"{names[0] if one_class else 'model'}.onnx"
+    export_model(module.model, onnx_path, names, export_cfg.size, threshold=threshold,
                  architecture=f"{cfg.model.arch}/{cfg.model.encoder_name}")
+
+    # Shrink to int8, and write into the sidecar where the files came from (so production can be traced back).
     git = git_state()
-    source = {"task_id": task.id if task else None, "task_url": task.get_output_log_web_page() if task else None,
-              "commit": git["commit"], "uncommitted_changes": any(not s.startswith("??") for s in git["status"])}
-    files = shrink_and_record(onnx_path, e.shrink, source)
-    side_path = onnx_path.with_suffix(".onnx.json")
-    side = json.loads(side_path.read_text())
-    reporter.params("Run", {f"{k}_sha256": v["sha256"] for k, v in side["files"].items()})
+    source = {"task_id": task.id if task else None,
+              "task_url": task.get_output_log_web_page() if task else None,
+              "commit": git["commit"],
+              "uncommitted_changes": any(not line.startswith("??") for line in git["status"])}
+    files = shrink_and_record(onnx_path, export_cfg.shrink, source)
+    sidecar_path = onnx_path.with_suffix(".onnx.json")
+    sidecar = json.loads(sidecar_path.read_text())
+    reporter.params("Run", {f"{name}_sha256": info["sha256"] for name, info in sidecar["files"].items()})
 
-    if e.validate.enabled and single and cfg.data.mean is None:                  # the server only scales by 1/255
-        ds = TileDataset(root, cfg.data.splits[cfg.sweep.split], cfg, limit=e.validate.tiles, seed=cfg.seed)
-        ious = validate_onnx(files, ds, thr if thr is not None else 0.5, e.size, scale=e.validate.get("scale", "native"))
-        if "onnx_shrunk_iou" in ious:
-            ious["onnx_shrunk_iou_drop"] = ious["onnx_iou"] - ious["onnx_shrunk_iou"]
-        for k, v in ious.items():
-            reporter.single(k, v)
-        print(f"[export] server-path scores on {len(ds)} {cfg.sweep.split} tiles: {ious}", flush=True)
-        side["server_path_iou"] = {"tiles": len(ds), **ious}
-        side_path.write_text(json.dumps(side, indent=2))
-    upload(task, **files, onnx_meta=side_path)
-    return side["files"]
+    # Score both files through the server's own pre/post-processing. The server only divides by 255, so a model
+    # trained with mean/std normalisation cannot be scored this way.
+    if export_cfg.validate.enabled and one_class and cfg.data.mean is None:
+        check_tiles = TileDataset(root, cfg.data.splits[cfg.sweep.split], cfg,
+                                  limit=export_cfg.validate.tiles, seed=cfg.seed)
+        score_threshold = threshold if threshold is not None else DEFAULT_THRESHOLD
+        scores = validate_onnx(files, check_tiles, score_threshold, export_cfg.size,
+                               scale=export_cfg.validate.get("scale", "native"))
+        if "onnx_shrunk_iou" in scores:
+            scores["onnx_shrunk_iou_drop"] = scores["onnx_iou"] - scores["onnx_shrunk_iou"]
+        for name, value in scores.items():
+            reporter.single(name, value)
+        print(f"[export] server-path scores on {len(check_tiles)} {cfg.sweep.split} tiles: {scores}", flush=True)
+        sidecar["server_path_iou"] = {"tiles": len(check_tiles), **scores}
+        sidecar_path.write_text(json.dumps(sidecar, indent=2))
 
+    upload(task, **files, onnx_meta=sidecar_path)
+    return sidecar["files"]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The run
+# ---------------------------------------------------------------------------------------------------------------------
 
 @hydra.main(config_path="../../conf", config_name="config", version_base="1.3")
 def main(cfg: DictConfig):
     out_dir = Path(HydraConfig.get().runtime.output_dir)
-    cfg = offline.apply(cfg)                       # CHISEL_OFFLINE: no ClearML server, local weights and data
-    task, cfg = init_clearml(cfg)
+
+    # 1. The final config: Hydra's (cfg), then CHISEL_OFFLINE, then what a ClearML clone changed in "Overrides".
+    cfg = offline.apply(cfg)
+    task, cfg = init_clearml(cfg)                      # task is None when ClearML is off
     reporter = Reporter(task)
     L.seed_everything(cfg.seed, workers=True)
     OmegaConf.save(cfg, out_dir / "resolved_config.yaml", resolve=True)
 
-    root = resolve_root(cfg)
-    if cfg.clearml.enabled and not offline.mode() and not cfg.data.get("clearml_dataset_id"):
-        print(f"[reproducibility] WARNING: data.clearml_dataset_id is null, so this run reads the local folder {root} and a "
-              "ClearML clone on another machine will not get the same data. Pass data.clearml_dataset_id=<id>.", flush=True)
-    data = data_fingerprint(root, cfg.data.splits.values())                  # which exact files (per-file in metadata)
-    prov = offline.provenance(git_state(), data, task.id if task else None)
-    offline.check_provenance(offline.config_dirs(HydraConfig.get()), prov)   # started from a run_config? same code/data?
-    run_config = write_run_config(cfg, prov, out_dir / "run_config")
-    upload(task, resolved_config=out_dir / "resolved_config.yaml", hydra_snapshot=out_dir / ".hydra", run_config=run_config)
+    # 2. The data, and a record of exactly which files and which code this run uses.
+    root = resolve_root(cfg)                           # the ClearML Dataset (downloaded) or data.root
+    warn_if_data_not_pinned(cfg, root)
+    data = data_fingerprint(root, cfg.data.splits.values())          # tile count + sha256 per split
+    provenance = offline.provenance(git_state(), data, task.id if task else None)
+    # started from a downloaded run_config? then check it is the same code and data
+    offline.check_provenance(offline.config_dirs(HydraConfig.get()), provenance)
+    run_config = write_run_config(cfg, provenance, out_dir / "run_config")
+    upload(task, resolved_config=out_dir / "resolved_config.yaml", hydra_snapshot=out_dir / ".hydra",
+           run_config=run_config)
     preflight = gate_preflight(cfg, task, reporter, root, out_dir) if cfg.preflight.enabled else {}
-    split = json.loads((root / "split.json").read_text()) if (root / "split.json").exists() else None
+    split = read_split(root)
 
-    dev = "cuda" if torch.cuda.is_available() else "cpu"          # AMP only on CUDA (Mac MPS runs fp32)
-    kw = dict(batch_size=cfg.train.batch_size, num_workers=cfg.train.num_workers, pin_memory=dev == "cuda")
-    train_dl = DataLoader(TileDataset(root, cfg.data.splits.train, cfg, augment=True), shuffle=True, drop_last=True, **kw)
-    val_dl = DataLoader(TileDataset(root, cfg.data.splits.val, cfg), **kw)
-
-    module = SegModule(cfg)
+    # 3. Data loaders, model and trainer.
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    train_loader, val_loader = make_loaders(cfg, root, device)
+    module = SegModule(cfg)                            # the network + loss + metrics (src/training/module.py)
     apply_init_and_freeze(module, cfg)
-    precision = "16-mixed" if cfg.train.amp and dev == "cuda" else 32
-    ckpt = ModelCheckpoint(dirpath=out_dir / "checkpoints", filename="best", monitor="val/iou", mode="max", save_top_k=1)
-    trainer = L.Trainer(max_epochs=cfg.train.epochs, accelerator="auto", devices=1, precision=precision,
-                        deterministic="warn" if cfg.train.deterministic else None,
-                        logger=ClearMLLogger(task) if task else False,
-                        callbacks=[ckpt, EarlyStopping("val/iou", mode="max", patience=cfg.train.patience)],
-                        default_root_dir=out_dir, enable_progress_bar=False, num_sanity_val_steps=0)
-    run = {**{f"{s}_tiles": d["tiles"] for s, d in data.items()}, **{f"{s}_sha256": d["sha256"] for s, d in data.items()},
-           **({f"split.{k}": v for k, v in flatten(split).items()} if split else
-              {"split": "not recorded (dataset made before split.json); see the per-split sha256"}),
-           "steps_per_epoch": len(train_dl), "model_params": sum(p.numel() for p in module.parameters()),
-           "encoder_init_sha256": sha256_state(module.model.encoder.state_dict()),     # the pretrained starting point
-           "model_init_sha256": sha256_state(module.model.state_dict()),
-           "scheduler": f"CosineAnnealingLR(T_max={cfg.train.epochs})",
-           "device": str(trainer.strategy.root_device), "precision": str(precision),
-           "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None}
+    trainer, checkpoint_keeper, precision = build_trainer(cfg, task, out_dir, device)
+    run = describe_run(cfg, data, split, train_loader, module, trainer, precision)
     reporter.params("Run", run)
     print(f"[run] {json.dumps(run)}", flush=True)
+
+    # 4. Train (or continue a stopped run from its checkpoint), then reload the best epoch.
     resume = cfg.train.get("resume_from")
     if resume:
-        if str(resume).startswith(("http://", "https://", "s3://", "gs://")):
-            from clearml import StorageManager
-            resume = StorageManager.get_local_copy(str(resume))          # the ClearML files server, with this machine's credentials
+        resume = local_path(resume)
         print(f"[resume] continuing from {resume}", flush=True)
-    trainer.fit(module, train_dl, val_dl, ckpt_path=str(resume) if resume else None)
-    module.load_state_dict(torch.load(ckpt.best_model_path, map_location="cpu", weights_only=False)["state_dict"])
+    trainer.fit(module, train_loader, val_loader, ckpt_path=str(resume) if resume else None)
+    best_checkpoint = checkpoint_keeper.best_model_path
+    module.load_state_dict(torch.load(best_checkpoint, map_location="cpu", weights_only=False)["state_dict"])
     reporter.single("best_val_iou", module.best_iou)
 
-    df = best = None
-    if cfg.sweep.enabled:
-        sweep_dl = DataLoader(TileDataset(root, cfg.data.splits[cfg.sweep.split], cfg),
-                              batch_size=cfg.train.batch_size, num_workers=cfg.train.num_workers)
-        df, best = run_sweep(module, sweep_dl, cfg, dev)
-        report_sweep(reporter, df, best, cfg.sweep.metric)
+    # 5. Choose the threshold, then export the ONNX files for the server.
+    sweep_table, best_row = sweep_thresholds(cfg, module, root, device, reporter)
+    onnx_files = {}
+    if cfg.export.onnx.enabled:
+        onnx_files = export_for_server(cfg, task, reporter, module, sweep_table, root, out_dir)
 
-    onnx_files = export_for_server(cfg, task, reporter, module, df, root, out_dir) if cfg.export.onnx.enabled else {}
-
-    # metadata.json needs the sweep. Without it, best_checkpoint/metadata are not uploaded (ClearML still keeps the Model).
-    if df is not None:
+    # 6. metadata.json and the last artifacts. They need the sweep; without it only the ClearML Model is kept.
+    if sweep_table is not None:
         meta_path = out_dir / cfg.finalize.metadata_file
-        write_metadata(meta_path, cfg, task, ckpt.best_model_path, module, preflight, df, best,
+        write_metadata(meta_path, cfg, task, best_checkpoint, module, preflight, sweep_table, best_row,
                        run=run, data=data, split=split, onnx=onnx_files)
-        upload(task, best_checkpoint=ckpt.best_model_path, metadata=meta_path)
+        upload(task, best_checkpoint=best_checkpoint, metadata=meta_path)
 
     # Pipeline steps have been seen to end as "completed" rather than "published"; cause not investigated.
     if task and cfg.finalize.publish_on_completion:
