@@ -1,0 +1,4 @@
+# shared by every data file (like conf/data/_oem_base.yaml)
+root: ./data/oem_416
+in_channels: 3
+divide_by: 255.0

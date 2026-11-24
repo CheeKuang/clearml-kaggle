@@ -1,0 +1,17 @@
+# The practice config: a tiny copy of the repo's conf/config.yaml
+defaults:
+  - data: road
+  - loss: default
+  - arch: conv
+  - _self_
+
+seed: 42
+train:
+  epochs: 30
+  batch_size: 8
+sweep:
+  tta: [none, flip, d4]
+model:
+  in_channels: ${data.in_channels}
+  out_channels: ${len:${data.classes}}   # one output channel per class
+task_name: ${data.name}-run

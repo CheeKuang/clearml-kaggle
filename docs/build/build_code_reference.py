@@ -1,6 +1,6 @@
 """Write "Part 6. Code reference" at the bottom of docs/GUIDE.md: real excerpts of the code, each with what it does.
 
-  python docs/build_code_reference.py        (also run by docs/build_pdf.sh)
+  python docs/build/build_code_reference.py        (also run by docs/build_pdf.sh)
 
 The excerpts are cut from the source files every time (by function name, or by line markers for YAML and other
 files), so they always match the code. Only the text between the two markers in GUIDE.md is replaced. If a function
@@ -11,7 +11,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[1]
+REPO = Path(__file__).resolve().parents[2]
 GUIDE = REPO / "docs" / "GUIDE.md"
 START, END = "<!-- CODE-REFERENCE:START -->", "<!-- CODE-REFERENCE:END -->"
 
@@ -23,7 +23,7 @@ def py_symbol(path: str, name: str) -> tuple[int, int, str]:
     for part in name.split("."):
         node = next((n for n in nodes if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name == part), None)
         if node is None:
-            raise SystemExit(f"{path}: no {name!r} (renamed? update ENTRIES in docs/build_code_reference.py)")
+            raise SystemExit(f"{path}: no {name!r} (renamed? update ENTRIES in docs/build/build_code_reference.py)")
         nodes = getattr(node, "body", [])
     first = min([node.lineno] + [d.lineno for d in node.decorator_list])
     lines = text.splitlines()[first - 1:node.end_lineno]
@@ -35,7 +35,7 @@ def text_block(path: str, start_marker: str, n_lines: int | None = None) -> tupl
     lines = (REPO / path).read_text().splitlines()
     i = next((k for k, l in enumerate(lines) if start_marker in l), None)
     if i is None:
-        raise SystemExit(f"{path}: marker {start_marker!r} not found (update ENTRIES in docs/build_code_reference.py)")
+        raise SystemExit(f"{path}: marker {start_marker!r} not found (update ENTRIES in docs/build/build_code_reference.py)")
     j = i + n_lines if n_lines else next((k for k in range(i, len(lines)) if not lines[k].strip()), len(lines))
     return i + 1, j, "\n".join(lines[i:j])
 
@@ -246,7 +246,7 @@ def build() -> str:
     out = [START, "", "# Part 6. Code reference (annotated excerpts)", "",
            "The important pieces of the code, in the order a run uses them. Each excerpt is cut from the file it",
            "names, with its line numbers, so it is exactly the code in the repository. Read the explanation under it.",
-           "Regenerate with `python docs/build_code_reference.py` after changing the code (`docs/build_pdf.sh` does it).",
+           "Regenerate with `python docs/build/build_code_reference.py` after changing the code (`sh docs/build/build.sh GUIDE` does it).",
            ""]
     for n, (title, parts, text) in enumerate(ENTRIES, 1):
         out += [f"## 6.{n} {title}", ""]

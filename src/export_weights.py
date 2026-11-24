@@ -19,6 +19,6 @@ a = ap.parse_args()
 
 out = Path(a.out or f"weights/{a.encoder}_{a.weights}.pth")
 out.parent.mkdir(parents=True, exist_ok=True)
-model = smp.create_model("Unet", encoder_name=a.encoder, encoder_weights=a.weights)
-torch.save(model.encoder.state_dict(), out)
+encoder = smp.encoders.get_encoder(a.encoder, weights=a.weights)    # any architecture: Unet cannot take every encoder
+torch.save(encoder.state_dict(), out)
 print(f"saved {out} ({out.stat().st_size / 1e6:.0f} MB)")

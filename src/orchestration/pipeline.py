@@ -1,8 +1,9 @@
 """ClearML pipeline, ONE MODEL PER CLASS (production serves one model per class).
 
-    domain_check ──┐   (train <-> production images)
-    label_check ───┼─> all gates ───┬─> train_<class> ─┐
-    serve_gate_pre ┘   (train <-> val)│        ...       ├─> serve_gate_post
+    domain_check ───┐   (train <-> production images)
+    label_check ────┤   (train <-> val)
+    leakage_check ──┼─> all gates ───┬─> train_<class> ─┐   (train/val scenes <-> the frozen test set)
+    serve_gate_pre ─┘                │        ...       ├─> serve_gate_post
                                      └─> train_<class> ─┘
     pre: untrained models of the configured architectures; post: the real exported ONNX models, all together
 
@@ -39,12 +40,13 @@ def plan(c, classes: list[str] | None = None) -> list[dict]:
                 "base_task_name": c.steps[kind].task, "execution_queue": c.steps[kind].queue,
                 "parameter_override": overrides(c.params, extra or {})}
 
-    GATES = ["domain_check", "label_check", "serve_gate_pre"]
+    GATES = ["domain_check", "label_check", "leakage_check", "serve_gate_pre"]
     trains = [step(f"train_{n}", "train", GATES,
                    {**c.train_params, "data": c.classes[n].get("data", n), "architecture": c.classes[n].architecture,
                     "encoder": c.classes[n].encoder, "loss": c.classes[n].get("loss")}) for n in names]
     return [step("domain_check", "domain_check", extra={"data": c.get("check_data", "loveda")}),
             step("label_check", "label_check", extra={"data": c.get("check_data", "loveda")}),
+            step("leakage_check", "leakage_check", extra={**c.get("leakage_params", {}), "data": c.get("check_data", "loveda")}),
             step("serve_gate_pre", "serve_gate", extra={**c.serve_params, "serve.source": "random", "serve.spec": spec}),
             *trains,
             step("serve_gate_post", "serve_gate", [t["name"] for t in trains], {**c.serve_params, "serve.source": "tasks"})]
@@ -85,7 +87,8 @@ def main():
     ap.add_argument("--prod-root", default="data/oem_416", help="the prepared training data on this machine, used for that check")
     ap.add_argument("--prod-max-shift", type=float, default=0.5, help="a production score above this is flagged (and stops the launch with --prod-stop)")
     ap.add_argument("--prod-stop", action="store_true", help="exit with code 2 instead of launching when the production score is above --prod-max-shift")
-    for flag, where in (("param", "every step"), ("train-param", "the train steps"), ("serve-param", "the serve gates")):
+    for flag, where in (("param", "every step"), ("train-param", "the train steps"), ("serve-param", "the serve gates"),
+                        ("leakage-param", "the leakage gate")):
         ap.add_argument(f"--{flag}", action="append", default=[], metavar="KEY=VALUE", help=f"override on {where}")
     a = ap.parse_args()
 
@@ -93,7 +96,8 @@ def main():
     if a.queue:
         for step in cfg.steps.values():
             step.queue = a.queue
-    for key, given in (("params", a.param), ("train_params", a.train_param), ("serve_params", a.serve_param)):
+    for key, given in (("params", a.param), ("train_params", a.train_param), ("serve_params", a.serve_param),
+                       ("leakage_params", a.leakage_param)):
         cfg[key] = OmegaConf.merge(cfg[key], dict(kv.split("=", 1) for kv in given))
     chosen = a.classes.split(",") if a.classes else None
 
@@ -105,6 +109,9 @@ def main():
             print(f"PRODUCTION SHIFT {shift:.2f} > {a.prod_max_shift}: not launching (leave out --prod-stop to launch anyway)")
             raise SystemExit(2)                     # exit code 2 = a gate was violated, as in src/common/clearml_utils.fail_gate
 
+    if "Overrides/data.clearml_test_dataset_id" not in overrides(cfg.params):      # checked even for --dry-run
+        raise SystemExit("data.clearml_test_dataset_id is not set: pass --param data.clearml_test_dataset_id=<id> "
+                         "(the frozen test set made by python -m src.data.make_test_set --upload)")
     if a.dry_run:
         for s in plan(cfg, chosen):
             print(f"{s['name']:18} after {', '.join(s['parents']) or '-':58} base={s['base_task_name']:14} queue={s['execution_queue']}")

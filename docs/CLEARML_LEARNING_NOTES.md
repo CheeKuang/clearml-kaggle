@@ -79,27 +79,27 @@ task = Task.init(project_name=c.project, task_name=c.task_name, task_type=Task.T
 **Running example:** the `Segformer-mit_b0` Task has `Overrides/architecture = segformer`, `Overrides/optimizer.lr = 1e-4`, and a `Run/scheduler = CosineAnnealingLR(T_max=30)` row.
 
 ### Execution: repository and commit
-![Execution tab, source code section (ClearML docs example)](clearml_ss/webapp_exp_source_code.png)
+![Execution tab, source code section (ClearML docs example)](images/clearml_ss/webapp_exp_source_code.png)
 
 *What to expect:* a **Commit ID** and **Script path**. The agent checks out exactly this commit.
 
 ### Execution: uncommitted changes (the diff)
-![Uncommitted changes section (ClearML docs example)](clearml_ss/webapp_exp_uncommitted_changes.png)
+![Uncommitted changes section (ClearML docs example)](images/clearml_ss/webapp_exp_uncommitted_changes.png)
 
 *What to expect:* `diff --git` text for **tracked** files only. Your working tree has untracked files (`src/gates/label_check.py`, `conf/data/oem_vegetation_tree.yaml`, `conf/encoder/resnet50_imagenet.yaml`), so they would not exist on an agent. Commit and push first.
 
 ### Execution: installed packages
-![Python packages section (ClearML docs example)](clearml_ss/webapp_exp_installed_packages.png)
+![Python packages section (ClearML docs example)](images/clearml_ss/webapp_exp_installed_packages.png)
 
 *What to expect:* pinned versions. The agent installs exactly these. Your forced list (`lightning`, `hydra-core`, `onnx<1.19`, `protobuf<6`) is added before `Task.init`.
 
 ### Hyperparameters tab
-![Hyperparameters sections (ClearML docs example: section "Args")](clearml_ss/webapp_tracking_22.png)
+![Hyperparameters sections (ClearML docs example: section "Args")](images/clearml_ss/webapp_tracking_22.png)
 
 *What to expect:* a left list of **sections**. The example has `Args`; yours has **Overrides**, **Resolved**, **Run**. There is no `Hydra` section, because of `{"hydra": False}`.
 
 ### Configuration tab
-![Configuration object (ClearML docs example)](clearml_ss/webapp_tracking_24.png)
+![Configuration object (ClearML docs example)](images/clearml_ss/webapp_tracking_24.png)
 
 *What to expect:* a text blob. Your equivalent is `resolved_config`.
 
@@ -197,11 +197,11 @@ def log_metrics(self, metrics, step=None):
 self.log("train/lr_encoder", self.optimizers().param_groups[1]["lr"], on_step=False, on_epoch=True)
 ```
 
-![Scalars tab: group by metric, plus the :monitor:gpu entry in the left list (ClearML docs example)](clearml_ss/webapp_tracking_33.png)
+![Scalars tab: group by metric, plus the :monitor:gpu entry in the left list (ClearML docs example)](images/clearml_ss/webapp_tracking_33.png)
 
 *What to expect:* a plot per **title**, series as coloured lines, and a **Find scalars** list that includes `:monitor:gpu`. In your task the `val` plot holds `iou`, `loss`, `f1`, ... together, so hide the series you do not need.
 
-![Scalars tab: single-value summary (ClearML docs example)](clearml_ss/webapp_single_scalar_plot.png)
+![Scalars tab: single-value summary (ClearML docs example)](images/clearml_ss/webapp_single_scalar_plot.png)
 
 *What to expect:* a **Summary** table. Yours would show `best_val_iou`, `sweep_best_*` and the ONNX IoUs.
 
@@ -250,7 +250,7 @@ self.log("train/lr_encoder", self.optimizers().param_groups[1]["lr"], on_step=Fa
 
 Notes: with early stopping, "final" is the epoch where training stopped; `best.ckpt` keeps the best epoch, so overfitting is what that checkpoint already saved you from. Case A says "train longer" (`train.epochs` up or `train.resume_from`); case B says "regularise" (the overfit row of 2.2).
 
-![Compare Tasks: Details view, differing fields highlighted (ClearML docs example)](clearml_ss/webapp_compare_05.png)
+![Compare Tasks: Details view, differing fields highlighted (ClearML docs example)](images/clearml_ss/webapp_compare_05.png)
 
 *What to expect:* red rows are the fields that differ between tasks. For your SegFormer and Unet runs, only `architecture`, `encoder` and `optimizer.lr` should be red in the Overrides.
 

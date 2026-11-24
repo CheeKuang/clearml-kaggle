@@ -23,6 +23,7 @@ from hydra.core.hydra_config import HydraConfig
 from omegaconf import DictConfig, OmegaConf
 
 from ..data.tiles import class_names
+from . import offline
 from .envinfo import git_state
 
 try:
@@ -125,12 +126,17 @@ def init_clearml(cfg: DictConfig) -> tuple[Any | None, DictConfig]:
     Task.add_requirements("onnx", "<1.19")
     Task.add_requirements("protobuf", "<6")
 
+    if offline.mode() == "record":             # no server: everything goes to a local session zip (tools/import_offline.py)
+        Task.set_offline(offline_mode=True)
     task = Task.init(project_name=c.project, task_name=c.task_name, task_type=Task.TaskTypes.training,
                      tags=list(c.tags), reuse_last_task_id=False, output_uri=c.output_uri,
                      auto_connect_frameworks={"hydra": False})            # Hydra is handled below (one authority)
 
     choices = hc.runtime.choices                                          # config groups use the chosen option name
-    state = {k: _fmt(choices[k] if k in choices else OmegaConf.select(cfg, k)) for k in c.tunable}
+    # A group key (data, loss) has no choice when the run started from a composed file (run_config/config.yaml):
+    # its value is then a whole block, which is not an override, so it is left out.
+    state = {k: _fmt(choices[k] if k in choices else OmegaConf.select(cfg, k)) for k in c.tunable
+             if k in choices or not OmegaConf.is_config(OmegaConf.select(cfg, k))}
     original = dict(state)
     tunables = {k: _fmt(v) for k, v in task.connect(state, name="Overrides").items()}
     # Only the values the clone CHANGED: a clone inherits the base task's value of every key, so re-applying an

@@ -337,7 +337,7 @@ Measured on 517 real crops in the simulated S3 (re-measure on the real S3 before
 `python -m src.data.prepare_oem` turns the downloaded photos into training squares that look like production.
 Everything it does, in order:
 
-![The same ground at three pixel sizes](scale_example.png)
+![The same ground at three pixel sizes](images/scale_example.png)
 
 1. **Keep only the photos that have answers.** Every photo needs a label image (which pixels are road, building,
    water, ...). 2,687 of the 3,838 photos have one. The rest are the unlabeled test photos (1,151) and the xBD

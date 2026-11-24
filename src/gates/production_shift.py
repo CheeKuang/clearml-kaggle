@@ -137,7 +137,12 @@ def run_check(prod_dir, root="data/oem_416", split="train", baseline_split="val"
 
 
 def production_folder(pc) -> Path:
-    """The folder of production images: a ClearML Dataset (preflight.production.clearml_dataset_id) or a local dir."""
+    """The folder of production images: a ClearML Dataset (preflight.production.clearml_dataset_id) or a local dir.
+    With CHISEL_OFFLINE set: a local copy of the Dataset (src/common/offline.py)."""
+    from ..common import offline
+
+    if offline.mode() and (pc.get("clearml_dataset_id") or pc.get("dir")):
+        return offline.local_dataset(pc.get("clearml_dataset_id"), pc.get("dir"))
     if ds_id := pc.get("clearml_dataset_id"):
         from clearml import Dataset as ClearMLDataset
 

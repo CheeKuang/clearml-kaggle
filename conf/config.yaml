@@ -73,6 +73,9 @@ export:
       enabled: true
       tiles: 32               # tiles of the sweep split, same tiles for the full and the shrunk model
 
+leakage:                      # src/gates/leakage_check.py: scenes shared by train/val and the frozen test set
+  mode: gate                  # gate = exit 2 when any scene is in both (no threshold: one is a leak); diagnostic = report only
+
 finalize:
   metadata_file: metadata.json
   publish_on_completion: true # Task -> Published (read-only) after completion
@@ -112,11 +115,13 @@ clearml:                      # everything under here is about ClearML, not abou
     - augment.photometric.enabled
     - data.root
     - data.clearml_dataset_id
+    - data.clearml_test_dataset_id
     - preflight.enabled
     - preflight.domain_shift.mode
     - preflight.production.clearml_dataset_id
     - preflight.production.dir
     - preflight.label_balance.mode
+    - leakage.mode
     - serve.source
     - serve.spec
     - serve.memory_limit_gib

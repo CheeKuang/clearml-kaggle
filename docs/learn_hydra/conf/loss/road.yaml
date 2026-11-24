@@ -1,0 +1,6 @@
+defaults:
+  - default
+  - _self_
+bce_weight: 0.3
+dice_weight: 0.7
+pos_weight: 3.0

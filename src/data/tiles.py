@@ -17,7 +17,12 @@ from torch.utils.data import Dataset
 
 
 def resolve_root(cfg) -> Path:
-    """data.root, or a cached download of the ClearML Dataset data.clearml_dataset_id (~2.25 GiB, ~20 s on Kaggle)."""
+    """data.root, or a cached download of the ClearML Dataset data.clearml_dataset_id (~2.25 GiB, ~20 s on Kaggle).
+    With CHISEL_OFFLINE set: a local copy instead (src/common/offline.py: <CHISEL_DATA>/<id>/)."""
+    from ..common import offline
+
+    if offline.mode():
+        return offline.local_dataset(cfg.data.get("clearml_dataset_id"), cfg.data.get("root"))
     if ds_id := cfg.data.get("clearml_dataset_id"):
         from clearml import Dataset as ClearMLDataset
 

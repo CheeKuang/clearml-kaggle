@@ -215,7 +215,7 @@ when** a gate fails, or you want to change what it checks (the limits themselves
 | `kaggle/` | `start_agent.py`: turns a Kaggle GPU notebook into a ClearML agent | every Kaggle session (section 2.5) |
 | `hpo/space.yaml` | the HPO search space | you run `src.orchestration.hpo` |
 | `offline/` | Dockerfile and wheelhouse script for a machine without internet (**Untested**) | you move offline (section 5.4) |
-| `docs/` | this handbook | you are reading it |
+| `docs/` | this handbook and the other write-ups (index: `docs/README.md`) | you are reading it |
 
 ## 1.6 Which file runs first, and which next
 
@@ -931,7 +931,7 @@ python -m src.orchestration.hpo --mode clearml
 
 The important pieces of the code, in the order a run uses them. Each excerpt is cut from the file it
 names, with its line numbers, so it is exactly the code in the repository. Read the explanation under it.
-Regenerate with `python docs/build_code_reference.py` after changing the code (`docs/build_pdf.sh` does it).
+Regenerate with `python docs/build/build_code_reference.py` after changing the code (`sh docs/build/build.sh GUIDE` does it).
 
 ## 6.1 Start-up: the config helper every command loads first
 

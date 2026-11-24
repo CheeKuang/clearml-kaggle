@@ -1,0 +1,5 @@
+# @package _global_
+train:
+  epochs: 2
+sweep:
+  tta: [none]

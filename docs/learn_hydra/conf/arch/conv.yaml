@@ -1,0 +1,4 @@
+# @package model
+_target_: torch.nn.Conv2d
+kernel_size: 3
+padding: 1

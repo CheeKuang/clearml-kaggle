@@ -98,7 +98,7 @@ tests/                    test_postprocess_semantic.py: the post-processing inve
 pipeline/pipeline.yaml    the pipeline: base task names, queues, architecture + encoder per class
 kaggle/                   start_agent.py turns a Kaggle GPU notebook into a ClearML agent (queue `kaggle`)
 hpo/space.yaml            the HPO search space
-offline/                  drafts for an environment without internet: Dockerfile, wheelhouse script (untested)
+offline/                  training without network: CHISEL_OFFLINE + the run_config artifact (README.md); Dockerfile, wheelhouse (untested)
 docs/GUIDE.md             the handbook: why it is built this way, step by step, troubleshooting, what is proven
 ```
 

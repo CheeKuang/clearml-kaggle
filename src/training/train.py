@@ -21,6 +21,7 @@ from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint
 from omegaconf import DictConfig, OmegaConf
 from torch.utils.data import DataLoader
 
+from ..common import offline
 from ..common.clearml_utils import Reporter, flatten, init_clearml
 from ..common.envinfo import git_state
 from ..data.tiles import TileDataset, class_names, resolve_root
@@ -56,6 +57,16 @@ def apply_init_and_freeze(module, cfg):
             p.requires_grad = False
         n_train = sum(p.numel() for p in module.parameters() if p.requires_grad)
         print(f"[freeze] encoder frozen: {n_train / 1e6:.2f} M of {sum(p.numel() for p in module.parameters()) / 1e6:.2f} M parameters will train", flush=True)
+
+
+def write_run_config(cfg, prov: dict, folder: Path) -> Path:
+    """run_config/{config.yaml, provenance.json}: the config this run REALLY used (after ClearML Overrides; the Hydra
+    snapshot in .hydra/ is from before them) and the commit, packages and data sha256. Download the artifact, unzip,
+    and run it anywhere:  python -m src.training.train --config-dir <folder> --config-name config"""
+    folder.mkdir(parents=True, exist_ok=True)
+    OmegaConf.save(cfg, folder / "config.yaml", resolve=True)
+    (folder / "provenance.json").write_text(json.dumps(prov, indent=2))
+    return folder
 
 
 def upload(task, **artifacts):
@@ -99,18 +110,22 @@ def export_for_server(cfg, task, reporter, module, df, root: Path, out_dir: Path
 @hydra.main(config_path="../../conf", config_name="config", version_base="1.3")
 def main(cfg: DictConfig):
     out_dir = Path(HydraConfig.get().runtime.output_dir)
+    cfg = offline.apply(cfg)                       # CHISEL_OFFLINE: no ClearML server, local weights and data
     task, cfg = init_clearml(cfg)
     reporter = Reporter(task)
     L.seed_everything(cfg.seed, workers=True)
     OmegaConf.save(cfg, out_dir / "resolved_config.yaml", resolve=True)
-    upload(task, resolved_config=out_dir / "resolved_config.yaml", hydra_snapshot=out_dir / ".hydra")
 
     root = resolve_root(cfg)
-    if cfg.clearml.enabled and not cfg.data.get("clearml_dataset_id"):
+    if cfg.clearml.enabled and not offline.mode() and not cfg.data.get("clearml_dataset_id"):
         print(f"[reproducibility] WARNING: data.clearml_dataset_id is null, so this run reads the local folder {root} and a "
               "ClearML clone on another machine will not get the same data. Pass data.clearml_dataset_id=<id>.", flush=True)
-    preflight = gate_preflight(cfg, task, reporter, root, out_dir) if cfg.preflight.enabled else {}
     data = data_fingerprint(root, cfg.data.splits.values())                  # which exact files (per-file in metadata)
+    prov = offline.provenance(git_state(), data, task.id if task else None)
+    offline.check_provenance(offline.config_dirs(HydraConfig.get()), prov)   # started from a run_config? same code/data?
+    run_config = write_run_config(cfg, prov, out_dir / "run_config")
+    upload(task, resolved_config=out_dir / "resolved_config.yaml", hydra_snapshot=out_dir / ".hydra", run_config=run_config)
+    preflight = gate_preflight(cfg, task, reporter, root, out_dir) if cfg.preflight.enabled else {}
     split = json.loads((root / "split.json").read_text()) if (root / "split.json").exists() else None
 
     dev = "cuda" if torch.cuda.is_available() else "cpu"          # AMP only on CUDA (Mac MPS runs fp32)

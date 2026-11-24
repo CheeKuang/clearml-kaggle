@@ -1,0 +1,6 @@
+defaults:
+  - _base
+  - _self_
+name: building
+classes:
+  building: [8]
