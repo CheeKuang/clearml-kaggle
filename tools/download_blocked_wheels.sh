@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Download the 19 packages the ADI scan blocked (30 Nov 2026) as wheel files for the
+# Download the 17 (of 19) packages the ADI scan blocked that we need (30 Nov 2026) as wheel files for the
 # on-prem machine (Linux x86_64, Python 3.12, CUDA), to bring in on-prem by hand.
 # Versions come from requirements.linux-cuda.lock.txt. --no-deps: everything else
 # (including the NVIDIA CUDA wheels, which were only warned) comes in through ADI.
@@ -9,8 +9,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT="${1:-blocked_wheels}"
 LOCK=requirements.linux-cuda.lock.txt
+# onnx-ir and onnxscript were also blocked but are not needed: they are only for torch's dynamo
+# ONNX exporter, and src/export_onnx.py uses dynamo=False (checked: export works without them).
 BLOCKED=(torch torchvision pandas sqlalchemy onnx pytorch-lightning lightning
-         alembic geopandas kornia lightly onnx-graphsurgeon onnx-ir onnxscript
+         alembic geopandas kornia lightly onnx-graphsurgeon
          optuna segmentation-models-pytorch timm torchgeo torchmetrics)
 
 mkdir -p "$OUT"
