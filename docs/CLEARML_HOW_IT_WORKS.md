@@ -80,7 +80,7 @@ Every term below is used later without a new explanation.
 | **`_target_`** | A Hydra key that names the Python function or class to build; the other keys become its arguments. | `conf/architecture/segformer.yaml` |
 | **Pipeline** | Tasks chained so one starts after another finishes. A small **controller** task creates and watches them. | `src/orchestration/pipeline.py` |
 | **Gate** | A check that stops the pipeline when something looks wrong. | exit code 2 |
-| **Sidecar** | A small file next to a model (`<class>.onnx.json`) holding its threshold and provenance. | export |
+| **Info file** | A small file next to a model (`<class>.onnx.json`) holding its threshold and provenance. | export |
 
 ---
 
@@ -331,7 +331,7 @@ classes:                         # one model per class
   # building, water, vegetation likewise
 params:       {data.clearml_dataset_id: null}   # on EVERY step (you pass the real id)
 train_params: {preflight.enabled: false}        # train steps only: domain_check already ran
-serve_params: {serve.memory_limit_gib: 8}       # both serve gates
+serve_params: {serve.memory_limit_gib: 16, serve.memory_margin_gib: 2, serve.cpu_limit: 4, serve.runner: auto}   # both serve gates
 ```
 
 ### 7.3 `plan()`: the config becomes steps
@@ -442,9 +442,9 @@ It runs **twice**, with a different `serve.source`:
 
 How `tasks` finds its siblings: it reads its own `pipe: <id>` tag (Part 7.4), lists tasks with that tag, keeps the ones named `train_*`, requires each to be `completed` or `published` with an `onnx` artifact, and downloads `onnx_shrunk` (the file production will get) plus `onnx_meta`.
 
-The measurement runs in a **fresh subprocess**, so exporting or downloading beforehand does not inflate the peak memory. It reproduces the server's inference path: onnxruntime on CPU, a thread pool, 1280 x 1280 tiles, all models in one process. The limit is 8 GiB (`memory_limit_gib`) and the CPU limit `cpu_limit: 8`.
+The measurement runs in a **fresh process** (inside Docker when it answers, `serve.runner: auto`), so exporting or downloading beforehand does not inflate the peak memory. It reproduces the server's inference path: onnxruntime on CPU, a thread pool, 1280 x 1280 tiles, all models in one process. The limits are those of the production pod "Chisel Model": memory request 16 GiB (limit 32) and CPU request 4 (limit 8). The gate fails when the peak is above `memory_limit_gib - memory_margin_gib` = 16 - 2 = 14 GiB, inclusive.
 
-> **Unsure / depends on where it runs.** The gate only means something on an agent that enforces the real container limits (the code comments say so). On a Kaggle notebook it measures Kaggle's machine, not production. `max_request_s` is `null` by default, which means latency is reported but not enforced.
+> **Depends on where it runs.** The peak memory is exact anywhere, so the same rule applies. Only inside Docker (or a pod) are the limits also ENFORCED: the result says `limits_enforced` and `runner`. On a Kaggle notebook (no Docker) the runner is `process` and it measures Kaggle's machine, not production. `max_request_s` is `null` by default, which means latency is reported but not enforced.
 
 ### 8.4 A check before the pipeline: does production look like the training data?
 
@@ -496,7 +496,7 @@ init_clearml            task, Overrides, recompose, Resolved
 | Models | `best.ckpt` | captured automatically by ClearML |
 | Status | *Published* (read-only) | `task.publish_on_completion(True)` |
 
-The sidecar `<class>.onnx.json` records the threshold, the source task id and commit, and the sha256 of each file. A file in production can therefore be traced back to the run that made it.
+The info file `<class>.onnx.json` records the threshold, the source task id and commit, and the sha256 of each file. A file in production can therefore be traced back to the run that made it.
 
 > **A note from the code.** `train.py` has a comment that pipeline steps "have been seen to end as `completed` rather than `published`; cause not investigated." The serve gate accepts both, so it does not matter there.
 

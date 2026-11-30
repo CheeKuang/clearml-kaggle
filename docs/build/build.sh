@@ -16,11 +16,14 @@ meta() { case "$1" in
   HYDRA_STEP_BY_STEP)  echo "1|Hydra and OmegaConf step by step, using this repo|Ten short lessons, each run for real, each tied to your own conf/ and src/" ;;
   CLEARML_STEP_BY_STEP) echo "1|ClearML step by step, using this repo|Nine short lessons, each run for real, each tied to your own code" ;;
   PIPELINE_START_TO_END) echo "1|The Chisel pipeline, start to end|One road crop from the satellite photo to the Chisel map, with the code at every step" ;;
+  CHISEL_EXPLAINED)    echo "1|How Chisel really works|Old YOLO, new and flex, side by side, with two real Singapore crops through all three servers" ;;
+  ONNX_EXPLAINED)      echo "1|ONNX explained|From a trained model to the file the Chisel server runs, with one road model at every step" ;;
+  PIPELINE_LAUNCH_EXAMPLE) echo "1|How pipeline.py runs|One launch (road + water) from the command line to the ClearML steps, with the real dry-run output" ;;
   *) return 1 ;; esac; }
 
 build_one() {
   name=$1
-  m=$(meta "$name") || { echo "unknown doc '$name'. Known: GUIDE GATES_EXPLAINED DATASET_CHECKLIST CLEARML_HOW_IT_WORKS CLEARML_LEARNING_NOTES CHISEL_SERVER_CHANGES CONFIG_TO_TRAIN PIPELINE_START_TO_END CLEARML_STEP_BY_STEP HYDRA_STEP_BY_STEP" >&2; exit 1; }
+  m=$(meta "$name") || { echo "unknown doc '$name'. Known: GUIDE GATES_EXPLAINED DATASET_CHECKLIST CLEARML_HOW_IT_WORKS CLEARML_LEARNING_NOTES CHISEL_SERVER_CHANGES CONFIG_TO_TRAIN PIPELINE_START_TO_END CLEARML_STEP_BY_STEP HYDRA_STEP_BY_STEP PIPELINE_LAUNCH_EXAMPLE ONNX_EXPLAINED CHISEL_EXPLAINED" >&2; exit 1; }
   depth=${m%%|*}; rest=${m#*|}; title=${rest%%|*}; subtitle=${rest#*|}
   [ "$name" = GUIDE ] && python3 build/build_code_reference.py        # refresh Part 6 from the current code
   tmp=$(mktemp -d)
@@ -44,5 +47,5 @@ build_one() {
 
 [ $# -ge 1 ] || { echo "usage: sh docs/build/build.sh NAME|all" >&2; exit 1; }
 if [ "$1" = all ]; then
-  for n in GUIDE GATES_EXPLAINED DATASET_CHECKLIST CLEARML_HOW_IT_WORKS CLEARML_LEARNING_NOTES CHISEL_SERVER_CHANGES CONFIG_TO_TRAIN PIPELINE_START_TO_END CLEARML_STEP_BY_STEP HYDRA_STEP_BY_STEP; do build_one "$n"; done
+  for n in GUIDE GATES_EXPLAINED DATASET_CHECKLIST CLEARML_HOW_IT_WORKS CLEARML_LEARNING_NOTES CHISEL_SERVER_CHANGES CONFIG_TO_TRAIN PIPELINE_START_TO_END CLEARML_STEP_BY_STEP HYDRA_STEP_BY_STEP PIPELINE_LAUNCH_EXAMPLE ONNX_EXPLAINED CHISEL_EXPLAINED; do build_one "$n"; done
 else build_one "$1"; fi

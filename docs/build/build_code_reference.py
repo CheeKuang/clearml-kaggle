@@ -113,7 +113,7 @@ step that exits non-zero fails, and ClearML never creates the steps after it."""
 3. Training: Lightning's `Trainer` with mixed precision on a GPU, the best checkpoint kept by `val/iou`, and early
    stopping after `train.patience` epochs without improvement. Then the best checkpoint is loaded back.
 4. Sweep: every TTA x threshold on the validation split; results to ClearML and `metadata.json`.
-5. ONNX: the model and its sidecar; the threshold is the best one **without TTA**, because the server does no TTA.
+5. ONNX: the model and its info file; the threshold is the best one **without TTA**, because the server does no TTA.
 6. Publish: the task is set to become read-only when it completes."""),
 
     ("Loss and metrics (`src/training/module.py`)",
@@ -153,18 +153,21 @@ value sits at the edge of the range (road: 0.70), widen `sweep.thresholds`."""),
      """This copies how the Chisel server runs its models, so the numbers mean the same thing:
 
 - `Model`: an onnxruntime CPU session with the server's options (2 threads per model, memory arena off), the threshold
-  from the sidecar, and a **lock**: one model runs one tile at a time, as in the server.
+  from the info file, and a **lock**: one model runs one tile at a time, as in the server.
 - `request`: one user request = every tile x every model, submitted to a thread pool of `--workers` (the server's
   `THREAD_POOL_SIZE`, 2), with at most `max(2 x workers, models)` jobs waiting. The wall time of this is the latency."""),
 
     ("The serving gate as a task (`src/gates/serve_gate.py`)",
-     [("src/gates/serve_gate.py", ("py", "measure_isolated"), "python"),
+     [("src/gates/serve_runner.py", ("py", "check_args"), "python"),
+      ("src/gates/serve_runner.py", ("py", "run"), "python"),
       ("src/gates/serve_gate.py", ("py", "main"), "python")],
      """- `main` gets the models (`serve.source`: `random` exports untrained ones before training, `tasks` downloads the
   ONNX files of this pipeline's train steps, `folder` uses local files), measures, reports to ClearML, and fails the
   gate on a violation.
-- `measure_isolated` runs the measurement in a **new process**. Exporting models uses a lot of memory; measured in
-  the same process, that would count as the models' peak."""),
+- `run` (in `src/gates/serve_runner.py`) starts the measurement in a **new process**, inside Docker when it answers
+  (`serve.runner: auto`), so the limits of the production pod are enforced. `check_args` builds the arguments once, the
+  same for both: Docker only adds the `docker run --cpus --memory` prefix. Exporting models uses a lot of memory;
+  measured in the same process, that would count as the models' peak."""),
 
     ("The pipeline (`src/orchestration/pipeline.py`)",
      [("src/orchestration/pipeline.py", ("py", "plan"), "python"),
@@ -184,7 +187,7 @@ value sits at the edge of the range (road: 0.70), widen `sweep.thresholds`."""),
 - `export_model`: adds a sigmoid to the network (the file outputs probabilities), exports with a fixed input of
   `(1, 3, size, size)` (1280, the server's input size), then **runs the file with onnxruntime and compares it with
   PyTorch** on the same random input; a difference above 1e-3
-  stops the run. Last, it writes the sidecar `<class>.onnx.json` with the class name and the threshold."""),
+  stops the run. Last, it writes the info file `<class>.onnx.json` with the class name and the threshold."""),
 
     ("Making the file smaller (`src/shrink.py`)",
      [("src/shrink.py", ("py", "quantize_tensor"), "python")],

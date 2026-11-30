@@ -102,7 +102,7 @@ from ClearML and can be ignored.
 | Artifact | Size | What it is |
 |---|---|---|
 | `onnx_shrunk` | 24.6 MB | **the file for production** (int8 weights), deployed as `models/road.onnx` |
-| `onnx_meta` | 1 KB | the sidecar, deployed as `models/road.onnx.json` (threshold, task id, commit, file hashes) |
+| `onnx_meta` | 1 KB | the info file, deployed as `models/road.onnx.json` (threshold, task id, commit, file hashes) |
 | `onnx` | 97.7 MB | the full-precision ONNX file |
 | `best_checkpoint` | 294 MB | the Lightning checkpoint of the best epoch |
 | `metadata` | 375 KB | `metadata.json`, the complete offline record (section 7) |
@@ -245,7 +245,7 @@ meta = t.artifacts["metadata"].get_local_copy()       # metadata.json
 ## 9. Limits
 
 - **Overrides can mislead.** It lists inherited values that were not applied; always read Resolved.
-- **The deploy step itself is not a Task.** Copying files to the server is manual; the sidecar and sha256 are what
+- **The deploy step itself is not a Task.** Copying files to the server is manual; the info file and sha256 are what
   link the server back to the run.
 - **Old datasets** (made before `split.json`) show `split = not recorded`; their per-split sha256 still pins the files.
 - **GPU runs** are near-identical rather than guaranteed bit-identical.

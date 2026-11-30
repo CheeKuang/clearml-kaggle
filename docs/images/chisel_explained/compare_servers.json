@@ -1,0 +1,158 @@
+{
+  "sg_932d8e83.png": {
+    "size_wh": [
+      1677,
+      1677
+    ],
+    "visible_px": 2209800,
+    "total_area_m2": 795528.0,
+    "servers": {
+      "old": {
+        "seconds": 29.44,
+        "area_m2": {
+          "vegetation": 571308.1,
+          "building": 155783.9,
+          "water": 0.0,
+          "road": 31375.4,
+          "open": 37060.6
+        },
+        "pixels": {
+          "vegetation": 1586967,
+          "building": 432733,
+          "water": 0,
+          "road": 87154,
+          "open": 102946
+        }
+      },
+      "new": {
+        "seconds": 19.43,
+        "area_m2": {
+          "vegetation": 261436.3,
+          "building": 154846.8,
+          "water": 2999.9,
+          "road": 49538.2,
+          "open": 326706.8
+        },
+        "pixels": {
+          "vegetation": 726212,
+          "building": 430130,
+          "water": 8333,
+          "road": 137606,
+          "open": 907519
+        }
+      },
+      "flex": {
+        "seconds": 23.38,
+        "area_m2": {
+          "vegetation": 273304.1,
+          "building": 175312.1,
+          "road": 53502.8,
+          "water": 2548.1,
+          "open": 290860.9
+        },
+        "pixels": {
+          "vegetation": 759178,
+          "building": 486978,
+          "road": 148619,
+          "water": 7078,
+          "open": 807947
+        }
+      }
+    },
+    "mask_iou_between_servers": {
+      "old~new:building": 0.467,
+      "old~new:road": 0.306,
+      "old~new:water": 0.0,
+      "old~new:vegetation": 0.457,
+      "old~new:open": 0.102,
+      "old~flex:building": 0.475,
+      "old~flex:road": 0.299,
+      "old~flex:water": 0.0,
+      "old~flex:vegetation": 0.477,
+      "old~flex:open": 0.107,
+      "new~flex:building": 0.856,
+      "new~flex:road": 0.793,
+      "new~flex:water": 0.427,
+      "new~flex:vegetation": 0.889,
+      "new~flex:open": 0.811
+    }
+  },
+  "sg_fe0b9389.png": {
+    "size_wh": [
+      249,
+      469
+    ],
+    "visible_px": 116781,
+    "total_area_m2": 42041.159999999996,
+    "servers": {
+      "old": {
+        "seconds": 6.55,
+        "area_m2": {
+          "vegetation": 23112.4,
+          "building": 6761.5,
+          "water": 0.0,
+          "road": 5568.8,
+          "open": 6598.4
+        },
+        "pixels": {
+          "vegetation": 64201,
+          "building": 18782,
+          "water": 0,
+          "road": 15469,
+          "open": 18329
+        }
+      },
+      "new": {
+        "seconds": 4.56,
+        "area_m2": {
+          "vegetation": 4515.5,
+          "building": 0.0,
+          "water": 1701.7,
+          "road": 819.7,
+          "open": 35004.2
+        },
+        "pixels": {
+          "vegetation": 12543,
+          "building": 0,
+          "water": 4727,
+          "road": 2277,
+          "open": 97234
+        }
+      },
+      "flex": {
+        "seconds": 1.71,
+        "area_m2": {
+          "vegetation": 5895.0,
+          "building": 11905.2,
+          "road": 4390.6,
+          "water": 14218.2,
+          "open": 5632.2
+        },
+        "pixels": {
+          "vegetation": 16375,
+          "building": 33070,
+          "road": 12196,
+          "water": 39495,
+          "open": 15645
+        }
+      }
+    },
+    "mask_iou_between_servers": {
+      "old~new:building": 0.0,
+      "old~new:road": 0.055,
+      "old~new:water": 0.0,
+      "old~new:vegetation": 0.172,
+      "old~new:open": 0.163,
+      "old~flex:building": 0.378,
+      "old~flex:road": 0.372,
+      "old~flex:water": 0.0,
+      "old~flex:vegetation": 0.254,
+      "old~flex:open": 0.143,
+      "new~flex:building": 0.0,
+      "new~flex:road": 0.047,
+      "new~flex:water": 0.035,
+      "new~flex:vegetation": 0.365,
+      "new~flex:open": 0.145
+    }
+  }
+}

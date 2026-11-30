@@ -37,7 +37,7 @@ stay as they are.
 
 ## Change 1: `server.py`
 
-Three edits. A model **with** a sidecar `.onnx.json` uses the new post-processing and the sidecar's threshold; a
+Three edits. A model **with** an info file `.onnx.json` uses the new post-processing and the info file's threshold; a
 model **without** one takes exactly the old YOLO path. Restoring a YOLO file (without a `.json`) therefore restores
 the old behaviour without touching the code.
 
@@ -95,7 +95,7 @@ the old behaviour without touching the code.
              return category, mask
 ```
 
-A sidecar without a `threshold` stops the server at start-up with a clear error, instead of serving with a guessed
+An info file without a `threshold` stops the server at start-up with a clear error, instead of serving with a guessed
 threshold.
 
 ## Change 2: new file `libs/postprocess_semantic.py`
@@ -146,7 +146,7 @@ The new files are Unet / ResNet-34, ONNX opset 17, IR version 8, with weights st
 `chisel-pipeline-convert` (`libs/train_validate_deploy/shrink.py`, method `integer_weights`; the output was checked to
 be byte-identical). Each was trained for **1 epoch** on LoveDA by the ClearML pipeline.
 
-### The sidecar `<class>.onnx.json`
+### The info file `<class>.onnx.json`
 
 The server reads only `threshold`. The other fields trace the file back to the run that produced it:
 
@@ -191,9 +191,9 @@ All four come from pipeline run `1df9efde769f4697952ad6467bd91cc8`, code commit 
 | Check | Result |
 |---|---|
 | Patch applies to the current `server.py` | `git apply --check` clean |
-| Deployed files are the trained files | sha256 of each `models/<class>.onnx` equals its sidecar and its ClearML Task |
+| Deployed files are the trained files | sha256 of each `models/<class>.onnx` equals its info file and its ClearML Task |
 | Shrinking does not hurt | IoU through the server's pre/post-processing on 32 validation tiles, full vs shrunk model: building 0.487 / 0.483, road 0.458 / 0.460, water 0.628 / 0.629, vegetation 0.615 / 0.614 |
-| All four models fit the container together | `serve_gate_post`: peak memory 1.93 GiB (limit 8 GiB), 7.7 s per 1280 x 1280 request for all four models, 3.8 CPU cores busy; passed |
+| All four models fit the container together | `serve_gate_post`: peak memory 1.93 GiB (limit then assumed to be 8 GiB; the production pod's memory request is 16 GiB), 7.7 s per 1280 x 1280 request for all four models, 3.8 CPU cores busy; passed |
 | The real server works | `server.py` with the locked package versions from `poetry.lock` (litserve 0.2.17, onnxruntime 1.28.0, opencv 4.13.0.92): four LoveDA tiles of 1024 x 1024 returned HTTP 200 in about 4.6 s each with all four masks plus `open`; a 2048 x 2048 image (slicing path) returned HTTP 200 in 18 s; no errors in the server log |
 | Letterbox geometry | `tests/test_postprocess_semantic.py` (pipeline repo) runs the server's own `preprocess.py` and gets the original mask back (IoU 1.000) |
 | Backup of the YOLO models | `shasum -c SHA256SUMS` in `~/Desktop/chisel_yolo_backup/`: all four OK |
@@ -205,7 +205,7 @@ machine without the production CPU and memory limits.
 
 - **These are 1-epoch models.** They prove the end-to-end path, not production quality (validation IoU 0.44 to 0.59).
   Retrain with more epochs before relying on the results; the server change itself does not need to change again.
-- **`confidence` and `use_bbox_cropping` in `MODEL_SETTINGS` are ignored** for models with a sidecar. They stay in
+- **`confidence` and `use_bbox_cropping` in `MODEL_SETTINGS` are ignored** for models with an info file. They stay in
   place for the YOLO fallback.
 - **The Docker image must contain the `.onnx.json` files.** The `Dockerfile` copies the whole `models/` folder, so
   this happens automatically; a deployment that copies only `*.onnx` would fall back to the YOLO path and fail.

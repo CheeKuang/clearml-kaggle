@@ -622,8 +622,8 @@ still the same files: 6
 ```
 
 **How to read it:**
-- `list_files()` answered from the Dataset's **record**: no download. Your leakage gate uses exactly this, so it runs
-  in seconds (`src/data/scenes.py:42-46`).
+- `list_files()` answered from the Dataset's **record**: no download. Your test-set leak check (`make_test_set --against <id>`) uses exactly this,
+  so it runs in seconds (`src/data/scenes.py:42-46`).
 - `get_local_copy()` gave a folder in `~/.clearml/cache`. On Kaggle the same call fetches `oem-416` once per session.
 - `add_files` on a finalized Dataset: the **server** refused (`status=completed`, it only accepts changes while
   `created / queued / in_progress`). Note that the library **logged an ERROR and carried on**: there was no Python
@@ -639,7 +639,7 @@ still the same files: 6
 |---|---|---|
 | Create, upload, freeze | the 4 calls | `src/data/upload.py:29-34`, identical, plus `--parent` for a new version |
 | Get by id | `Dataset.get(id).get_local_copy()` | `resolve_root` in `src/data/tiles.py:46-49` (every train and gate step) |
-| List files only | `list_files()` | `dataset_files` in `src/data/scenes.py:42-46` (the leakage gate) |
+| List files only | `list_files()` | `dataset_files` in `src/data/scenes.py:42-46` (the test-set leak check) |
 | Where the id comes from | `sys.argv[1]` | `--param data.clearml_dataset_id=<id>` when launching the pipeline |
 
 **Why a Dataset id and not a folder path?** A path on your Mac means nothing on Kaggle, and a folder can change
@@ -1007,9 +1007,9 @@ pipeline run 8617ebe2  status: failed
 specifically so you can tell "a gate said no" (2) from "the code crashed" (1, a Python traceback) in the step's
 console.
 
-**Check your understanding.** *In your real pipeline, `leakage_check` fails. Which steps run?*
-Answer: the other three gates still run (they have no parent, so they started at the same time), but **no**
-`train_<class>` step and no `serve_gate_post` is created: every train step has all four gates as parents.
+**Check your understanding.** *In your real pipeline, `domain_check` fails. Which steps run?*
+Answer: the other two gates still run (they have no parent, so they started at the same time), but **no**
+`train_<class>` step and no `serve_gate_post` is created: every train step has all three gates as parents.
 
 **Break it:** set `min_share` to `0.07` with a `parameter_override` of `"Settings/min_share": "0.07"` and run with
 `0.07`. Predict before running: 0.07 < 0.07 is false, so it **passes**. Then try `0.0699`.

@@ -140,7 +140,7 @@ pos_weight: 3.0
   ordinary list. OmegaConf does **not** know what a defaults list means. Only **Hydra** does (lesson 6). That is the
   line between the two libraries.
 
-**Same thing in your code:** `src/orchestration/pipeline.py:155` reads `pipeline/pipeline_oem.yaml` with
+**Same thing in your code:** `src/orchestration/pipeline.py:174` reads `pipeline/pipeline_oem.yaml` with
 `OmegaConf.load` (no Hydra: that file has no defaults list), and then reads `cfg.classes`, `cfg.steps` with dots.
 
 **Check your understanding.** *`cfg.data.classes.road` printed `[4]`. Why a list and not just `4`?*
@@ -308,7 +308,7 @@ OmegaConf.merge(cfg, OmegaConf.from_dotlist(['loss.focal=1']))
 **Same thing in your code:**
 - Hydra merges `conf/loss/default.yaml`, then `conf/loss/road.yaml` (`defaults: [default, _self_]`), then your
   command line: exactly the three layers above.
-- `src/orchestration/pipeline.py:161`: `OmegaConf.merge(cfg[key], dict(...))` merges your `--param key=value` flags
+- `src/orchestration/pipeline.py:181`: `OmegaConf.merge(cfg[key], dict(...))` merges your `--param key=value` flags
   into the pipeline YAML's `params`.
 - The struct error you just saw is the same one in `CONFIG_TO_TRAIN.md` section 6 (`train.epochz=5`).
 
@@ -526,8 +526,8 @@ and in that folder: `.hydra/overrides.yaml` is `- train.epochs=5`, and `.hydra/c
 second, and the default folder name is `outputs/<date>/<HH-MM-SS>`, so the second run wrote over the first one's
 `.hydra/` files. In practice runs are minutes apart; just know that the folder name is the start time to the second.
 
-**Same thing in your code:** every entry point has the decorator: `train.py:288`, and the four gates
-(`domain_check.py:21`, `label_check.py:20`, `leakage_check.py:59`, `serve_gate.py:79`), all with
+**Same thing in your code:** every entry point has the decorator: `train.py:288`, and the three gate steps
+(`domain_check.py:21`, `label_check.py:20`, `serve_gate.py:79`), all with
 `config_path="../../conf"` (relative to the script's folder). `train.py:290` takes the output folder from
 `HydraConfig.get().runtime.output_dir`; every file of a run (checkpoints, ONNX, metadata) goes there, and `outputs/`
 is in `.gitignore`.
@@ -825,7 +825,7 @@ be relying on "the last one wins" (the break-it of lesson 7). Removing it makes 
   the already-running Hydra app (so no `initialize_config_dir` is needed there).
 - `compose_config` in `src/export_onnx.py:57-63`: uses `compose` directly when Hydra is already running, and wraps it
   in `initialize_config_dir` when called from a plain script (`python -m src.export_onnx --random ...`).
-- `src/gates/production_shift.py:121-124` and the tests (`tests/test_offline.py`, `tests/test_freeze_init.py`) build
+- `src/gates/production_shift.py:187-190` and the tests (`tests/test_offline.py`, `tests/test_freeze_init.py`) build
   configs the same way.
 
 **Why not call the `@hydra.main` function again?** It runs once per process, owns the output folder and parses
@@ -938,16 +938,16 @@ block except `_target_` (and other `_..._` keys) becomes an argument. That is wh
 It reads every `.py` file under `src/`, skips comments and docstrings, and names the lesson of each call. Run:
 `.venv/bin/python docs/learn_hydra/lesson_10_map.py | sort -s -k2,2n`
 
-### Output *(run here, after the readability pass: 37 lines)*
+### Output *(run here, after the leakage gate was removed: 35 lines)*
 
 ```
 lesson 1  src/data/make_test_set.py:82           make a config object           classes = OmegaConf.to_container(OmegaConf.load(ROOT / "conf
 lesson 1  src/export_onnx.py:53                  make a config object           return OmegaConf.create(json.loads(Path(a.metadata).read_tex
 lesson 1  src/export_onnx.py:226                 make a config object           cfg = OmegaConf.create(OmegaConf.to_container(cfg, resolve=T
 lesson 1  src/orchestration/hpo.py:121           make a config object           (run_clearml_optimizer if a.mode == "clearml" else run_manua
-lesson 1  src/orchestration/pipeline.py:155      make a config object           cfg = OmegaConf.load(a.config)
+lesson 1  src/orchestration/pipeline.py:174      make a config object           cfg = OmegaConf.load(args.config)
 lesson 2  src/__init__.py:4                      custom ${...} resolver         OmegaConf.register_new_resolver("len", lambda x: len(x) if x
-lesson 3  src/orchestration/pipeline.py:161      merge / struct                 cfg[section] = OmegaConf.merge(cfg[section], dict(kv.split("
+lesson 3  src/orchestration/pipeline.py:181      merge / struct                 cfg[section] = OmegaConf.merge(cfg[section], dict(pair.split
 lesson 4  src/common/clearml_utils.py:187        get values out                 elif not OmegaConf.is_config(OmegaConf.select(cfg, key)):
 lesson 4  src/common/clearml_utils.py:188        get values out                 values[key] = _fmt(OmegaConf.select(cfg, key))
 lesson 4  src/common/clearml_utils.py:209        get values out                 final = OmegaConf.to_container(cfg, resolve=True)
@@ -959,8 +959,6 @@ lesson 5  src/gates/domain_check.py:21           the Hydra app                  
 lesson 5  src/gates/domain_check.py:25           the Hydra app                  gate_production(cfg, task, Reporter(task), resolve_root(cfg)
 lesson 5  src/gates/label_check.py:20            the Hydra app                  @hydra.main(config_path="../../conf", config_name="config", 
 lesson 5  src/gates/label_check.py:25            the Hydra app                  gate_preflight(cfg, task, Reporter(task), resolve_root(cfg),
-lesson 5  src/gates/leakage_check.py:59          the Hydra app                  @hydra.main(config_path="../../conf", config_name="config", 
-lesson 5  src/gates/leakage_check.py:63          the Hydra app                  gate_leakage(cfg, task, Reporter(task), Path(HydraConfig.get
 lesson 5  src/gates/serve_gate.py:79             the Hydra app                  @hydra.main(config_path="../../conf", config_name="config", 
 lesson 5  src/gates/serve_gate.py:83             the Hydra app                  out_dir = Path(HydraConfig.get().runtime.output_dir)
 lesson 5  src/training/metadata.py:97            the Hydra app                  "hydra_overrides": list(HydraConfig.get().overrides.task),
@@ -974,13 +972,13 @@ lesson 8  src/export_onnx.py:59                  compose without the decorator  
 lesson 8  src/export_onnx.py:63                  compose without the decorator  return compose("config", overrides=overrides)
 lesson 8  src/export_onnx.py:64                  compose without the decorator  with initialize_config_dir(config_dir=str(Path(__file__).res
 lesson 8  src/export_onnx.py:65                  compose without the decorator  return compose("config", overrides=overrides)
-lesson 8  src/gates/production_shift.py:121      compose without the decorator  from hydra import compose, initialize_config_dir
-lesson 8  src/gates/production_shift.py:123      compose without the decorator  with initialize_config_dir(config_dir=str(Path(__file__).res
-lesson 8  src/gates/production_shift.py:124      compose without the decorator  return compose("config", overrides=[f"data={data}", "clearml
+lesson 8  src/gates/production_shift.py:187      compose without the decorator  from hydra import compose, initialize_config_dir
+lesson 8  src/gates/production_shift.py:189      compose without the decorator  with initialize_config_dir(config_dir=str(Path(__file__).res
+lesson 8  src/gates/production_shift.py:190      compose without the decorator  return compose("config", overrides=[f"data={data}", "clearml
 lesson 9  src/model_factory.py:14                _target_ -> object             model = instantiate(cfg.model, _convert_="all")
 ```
 
-**How to read it:** 37 calls, and every one is a lesson you have run. Lessons 6 and 7 do not appear because they are
+**How to read it:** 35 calls, and every one is a lesson you have run. Lessons 6 and 7 do not appear because they are
 **YAML and command line**, not Python: they are in `conf/` (groups, defaults lists, `@package`) and in every command
 you type. The `hpo.py:121` line is a lesson 1 call (`OmegaConf.load(a.space)`, the HPO search space) at the end of a
 long line.

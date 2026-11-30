@@ -44,16 +44,16 @@ YOUR MAC
   A  prepare_oem       photos -> data/oem_416/ (416 px crops, 0.6 m)
   B  upload            data/oem_416/ ───────────────> ClearML Dataset "oem-416"
   C  Hydra config      conf/ -> cfg (read by every script, on every machine)
-  D  pipeline.py       creates the pipeline ────────> ClearML: 6 steps, each a CLONE of a base Task
+  D  pipeline.py       creates the pipeline ────────> ClearML: 5 steps (3 gates, train_road, serve_gate_post), each a CLONE
                                                            │ queue "kaggle"
 KAGGLE GPU AGENT (pulls each step from the queue)          ▼
   E  init_clearml      Overrides on the clone -> Hydra config (data=oem_road, loss=road)
-  F  gates             domain / label / leakage / serve_pre      (exit 2 = stop here)
+  F  gates             domain / label / serve_pre                (exit 2 = stop here)
   G  train_road        Dataset -> TileDataset -> Unet/resnet34 -> best.ckpt
   H  sweep             13 thresholds x 3 TTA -> threshold (TTA "none")
   I  export            road.onnx -> int8 shrunk/road.onnx -> server-path IoU
                        artifacts onnx_shrunk + onnx_meta ───> ClearML
-  J  serve_gate_post   all trained models together, inside 8 GiB
+  J  serve_gate_post   all trained models together, inside 14 GiB (16 GiB request - 2 GiB margin)
 
 CHISEL SERVER
   K  deploy            onnx_shrunk -> models/road.onnx, onnx_meta -> models/road.onnx.json
@@ -169,8 +169,8 @@ for y in ys:
         Image.fromarray(img[y:y + a.crop, x:x + a.crop]).save(out / split / "images" / name)
 ```
 
-The file name carries the **scene** (`aachen_10`) and the crop's top-left corner (`y=0`, `x=417`). Stage F's leakage
-gate depends on that name.
+The file name carries the **scene** (`aachen_10`) and the crop's top-left corner (`y=0`, `x=417`). The test-set leak
+check (the worked example in Stage F) depends on that name.
 
 ### Worked example: `crop_starts` by hand (crop size 416, sliver 10 % = 41.6 px)
 
@@ -282,8 +282,9 @@ it (`finalize`) and prints its id. From then on any machine fetches exactly thos
 
 A second Dataset, the **frozen test set**, is made by `src/data/make_test_set.py` from whole scenes that neither train
 nor val contains (for example the 5 OEM regions that `prepare_oem` skipped, or your labelled Singapore crops). The
-pipeline refuses to start without its id (`src/orchestration/pipeline.py:197-199`). This document does not go
-through `make_test_set.py` line by line.
+pipeline does not read it: that no scene of it is also in train/val is checked once, when you build it
+(`make_test_set --against <train/val id>` refuses with exit code 2). This document does not go through
+`make_test_set.py` line by line.
 
 > **In layman's terms:** you put the photo album in a sealed, numbered envelope in a shared locker. Whoever trains
 > the model asks for "envelope e748..." and gets the same photos, never a newer copy someone edited.
@@ -402,7 +403,7 @@ plan(c, ["road"])  ──>  6 dicts  ──>  build(): PipelineController.add_st
 
 ### The code
 
-**Block 1: settings become sticky notes.** `src/orchestration/pipeline.py:51-60`.
+**Block 1: settings become sticky notes.** `src/orchestration/pipeline.py:53-64`.
 
 ```python
 def overrides(*param_dicts) -> dict:
@@ -410,7 +411,7 @@ def overrides(*param_dicts) -> dict:
             for d in param_dicts for k, v in d.items() if v is not None}
 ```
 
-**Block 2: the train step for each class.** `src/orchestration/pipeline.py:81-87`.
+**Block 2: the train step for each class.** `src/orchestration/pipeline.py:90-98`.
 
 ```python
 trains = [step(f"train_{n}", "train", GATES,
@@ -418,7 +419,7 @@ trains = [step(f"train_{n}", "train", GATES,
                 "encoder": c.classes[n].encoder, "loss": c.classes[n].get("loss")}) for n in names]
 ```
 
-`c.classes.road` is the line in `pipeline/pipeline_oem.yaml:34`:
+`c.classes.road` is the line in `pipeline/pipeline_oem.yaml:33`:
 `road: {data: oem_road, architecture: unet, encoder: resnet34_imagenet, loss: road}`.
 
 **Run it** (repo root, `PYTHONPATH=. python`):
@@ -439,9 +440,8 @@ Two rules show here: a Python `False` becomes the text `'false'` (what Hydra exp
 ### What `train_road` gets *(run here, `--dry-run`)*
 
 ```
-train_road   after domain_check, label_check, leakage_check, serve_gate_pre   base=Unet-resnet34  queue=kaggle
+train_road   after domain_check, label_check, serve_gate_pre   base=Unet-resnet34  queue=kaggle
   {'Overrides/data.clearml_dataset_id': 'e74887ff0d2e48879d8fb83a935f51c5',
-   'Overrides/data.clearml_test_dataset_id': 'TEST',
    'Overrides/preflight.enabled': 'false',        <- train_params: the gates already checked the data
    'Overrides/data': 'oem_road', 'Overrides/architecture': 'unet',
    'Overrides/encoder': 'resnet34_imagenet', 'Overrides/loss': 'road'}
@@ -451,29 +451,29 @@ train_road   after domain_check, label_check, leakage_check, serve_gate_pre   ba
 
 | Thing | Where |
 |---|---|
-| Which steps exist and their order (4 gates -> trains -> serve_gate_post) | **hardcoded** in `plan()` (`pipeline.py:87-95`) |
-| Which base Task and queue per step | `pipeline/pipeline_oem.yaml:22-27` |
-| Architecture / encoder / loss per class | `pipeline/pipeline_oem.yaml:32-36` |
+| Which steps exist and their order (3 gates -> trains -> serve_gate_post) | **hardcoded** in `plan()` (`pipeline.py:101-112`) |
+| Which base Task and queue per step | `pipeline/pipeline_oem.yaml:22-26` |
+| Architecture / encoder / loss per class | `pipeline/pipeline_oem.yaml:31-35` |
 | Dataset ids | **you**, `--param` on the command line |
-| Which base Task copy is used | the **newest created**, non-archived one with that name (`pipeline.py:102-111`) |
+| Which base Task copy is used | the **newest created**, non-archived one with that name (`pipeline.py:119-128`) |
 
 **Why the newest by creation time and not ClearML's own lookup by name?** ClearML's lookup also returns archived
 tasks and skips failed ones, so after you re-register it could pick an old base Task pinned to an old commit. Using
-`last_update` failed too: stopping an old task bumps it (`pipeline.py:103-106`).
+`last_update` failed too: stopping an old task bumps it (`pipeline.py:120-123`).
 
 ### Try it (1 minute, touches nothing)
 
 ```bash
 python -m src.orchestration.pipeline --config pipeline/pipeline_oem.yaml --dry-run \
-    --param data.clearml_test_dataset_id=TEST --classes road
+    --param data.clearml_dataset_id=X --classes road
 ```
 
-Expect six step lines like the block above. Then leave out `--param data.clearml_test_dataset_id=TEST`: it stops
-with `data.clearml_test_dataset_id is not set` (the check runs even for `--dry-run`, line 112).
+Expect five step lines (3 gates, `train_road`, `serve_gate_post`) *(run here)*. Then drop `--dry-run` and the `--param`:
+it stops with `data.clearml_dataset_id is not set` (`pipeline.py:228`), before anything is created in ClearML.
 
 **Check your understanding.** *Why does `train_road` get `preflight.enabled: false`?*
 Answer: `domain_check` and `label_check` already ran the same checks once for all classes. Repeating them inside every
-train step would waste GPU time (`pipeline/pipeline_oem.yaml:43-44`).
+train step would waste GPU time (`pipeline/pipeline_oem.yaml:42`).
 
 ---
 
@@ -543,7 +543,7 @@ Answer: 0.4. It differs from the base's 0.5, so it is applied **after** `loss=ro
 
 ### What happens
 
-Four steps run **in parallel** on the agent before any training. Each is its own ClearML Task. Each ends with exit
+Three steps run **in parallel** on the agent before any training. Each is its own ClearML Task. Each ends with exit
 code 2 when its check fails in `gate` mode (`fail_gate`, `src/common/clearml_utils.py:110-115`). ClearML marks the
 step failed and **never creates** its children, so no GPU time is spent on a run that should not happen.
 
@@ -551,17 +551,16 @@ step failed and **never creates** its children, so no GPU time is spent on a run
 |---|---|---|---|
 | `domain_check` | Do production images look like the training images? | `domain_check.py` -> `production_shift.py` | gate (`max_shift 0.5`) |
 | `label_check` | Are labels balanced between train and val? Is the class too rare? | `label_check.py` -> `preflight.py` | diagnostic |
-| `leakage_check` | Is any test scene also in train/val? | `leakage_check.py` -> `data/scenes.py` | gate |
 | `serve_gate_pre` | Can all chosen architectures run together inside the server's limits? | `serve_gate.py` -> `serve_check.py` | gate |
 
-> **In layman's terms:** before the expensive cooking starts, four inspectors check: are the ingredients like what
-> the customers eat, are the portions sensible, did anyone peek at the exam paper, and will the dishes fit in the
-> shop's oven?
+> **In layman's terms:** before the expensive cooking starts, three inspectors check: are the ingredients like what
+> the customers eat, are the portions sensible, and will the dishes fit in the shop's oven?
 
-The maths of domain shift, label balance and rarity is worked by hand in `GATES_EXPLAINED.md`. Here is the leakage
-gate, because our crop's file name decides it.
+The maths of domain shift, label balance and rarity is worked by hand in `GATES_EXPLAINED.md`. Here is the leak
+check, because our crop's file name decides it. It is **not a pipeline step**: it runs once, when you build the frozen
+test set (`make_test_set --against <train/val id>`, exit code 2 when a scene is shared).
 
-### The leakage gate, worked by hand
+### The test-set leak check, worked by hand
 
 **Block 1: what a scene is.** `src/data/scenes.py:18-20`.
 
@@ -583,7 +582,7 @@ Steps: (1) strip the last two `_` parts of every image name, (2) make one set of
 | Case | Train/val images | Test images | Shared | Result *(run here)* |
 |---|---|---|---|---|
 | Pass | `aachen_10_0_0.png` | `aachen_1_0_0.png` | none (`aachen_10` is not `aachen_1`) | `leaked: False` |
-| Fail | `aachen_10_0_0.png`, `vienna_3_0_0.png` | `aachen_10_0_0.png` | `aachen_10` | `leaked: True`, exit 2 |
+| Fail | `aachen_10_0_0.png`, `vienna_3_0_0.png` | `aachen_10_0_0.png` | `aachen_10` | `leaked: True` (`make_test_set` exits 2) |
 | Edge: underscore in the region | `al_qurnah_5_0_0.png` | — | scene `al_qurnah_5` | `rsplit(..., 2)` keeps `al_qurnah` whole |
 | Edge: exactly 1 shared scene | — | — | 1 | fails (`>= 1`): there is no "small" leak |
 
@@ -609,7 +608,7 @@ photo, side by side. A model that trained on one has seen half of the other's st
 that "no leak".
 
 **Why it reads only file lists:** `dataset_files` uses `Dataset.get(...).list_files()` (`scenes.py:42-46`), the
-Dataset's metadata. Nothing is downloaded, so this gate takes seconds.
+Dataset's metadata. Nothing is downloaded, so this check takes seconds.
 
 **Check your understanding.** *`label_check` reports a Wasserstein distance above its limit. Does the pipeline stop?*
 Answer: not by default. `label_balance.mode` is `diagnostic` (`conf/preflight/default.yaml:23`): it is logged and
@@ -866,10 +865,10 @@ Output *(run here)*:
 | What if the best is the top value, 0.90? | 0.90 ships, but it is a warning sign | the real best might be higher. The range was widened from 0.70 to 0.90 for exactly this reason (`conf/config.yaml:60`) |
 
 The overall best row (here d4) is still logged as `sweep_best_*` for comparison, but only the `none` row's threshold
-goes into the sidecar.
+goes into the info file.
 
 **Why sweep and not just use 0.5?** A rare, thin class usually wants a threshold away from 0.5, and the loss weights
-(`pos_weight 3.0`) push probabilities up. *(Earlier run)* the road sidecar of the first OEM run had threshold 0.60.
+(`pos_weight 3.0`) push probabilities up. *(Earlier run)* the road info file of the first OEM run had threshold 0.60.
 
 > **In layman's terms:** the model says "73 % sure this is road". The sweep decides how sure is sure enough, by
 > trying every cut-off on the exam and keeping the one that scored best *the way the shop will actually use it*.
@@ -890,14 +889,14 @@ Still on the agent, in `export_for_server` (`src/training/train.py:234-281`):
 best model (PyTorch, logits)
   └─ export_model: Sequential(model, Sigmoid) -> torch.onnx.export at 1 x 3 x 1280 x 1280 -> onnx/road.onnx (~98 MB)
        └─ parity check: onnxruntime vs PyTorch on one random input, max |diff| <= 1e-3
-       └─ sidecar onnx/road.onnx.json: classes, threshold 0.55, input/output contract
-  └─ shrink_and_record: int8 weights -> onnx/shrunk/road.onnx (~25 MB), sha256 + task id + commit into the sidecar
+       └─ info file onnx/road.onnx.json: classes, threshold 0.55, input/output contract
+  └─ shrink_and_record: int8 weights -> onnx/shrunk/road.onnx (~25 MB), sha256 + task id + commit into the info file
   └─ validate_onnx: IoU of BOTH files on 32 val tiles, through the server's pre/post-processing
   └─ upload artifacts: onnx, onnx_shrunk, onnx_meta
 ```
 
 - **ONNX**: a file format for a trained network that does not need PyTorch to run. The server uses `onnxruntime`.
-- **Sidecar**: the small `.onnx.json` next to the model. The server reads the threshold from it.
+- **Info file**: the small `.onnx.json` next to the model. The server reads the threshold from it.
 
 > **In layman's terms:** the recipe is rewritten in the shop's own language (ONNX), proof-read against the original
 > (parity check), compressed to a quarter of its size (shrink), and then cooked once in a copy of the shop's oven to
@@ -916,13 +915,13 @@ if diff > 1e-3:
 ```
 
 **Why a fixed 1280 x 1280 and not the 416 it was trained on?** The server always feeds 1280 x 1280 tensors
-(`INPUT_SIZE`, Stage L). A convolutional network like this Unet works at any size divisible by 32, so a model trained
-on 416 crops runs on 1280 tiles. What matters is that the **pixel size** (0.6 m) is the same, not the tile size.
+(`INPUT_SIZE`, Stage L). A convolutional network like this Unet applies the same small filters everywhere, so a model
+trained on 416 crops runs on 1280 tiles. What matters is that the **pixel size** (0.6 m) is the same, not the tile size.
 
 ### Block 2: the int8 shrink, worked by hand
 
 `src/shrink.py:84-111` (copied from `chisel-pipeline-convert`, kept byte-identical). Every weight tensor with at least
-16,384 values (`DEFAULT_MIN_ELEMENTS`, line 24) is stored as int8 plus a scale and offset. In the graph,
+16,384 values (`DEFAULT_MIN_ELEMENTS`, line 26) is stored as int8 plus a scale and offset. In the graph,
 `Cast -> Mul -> Add` turns it back into float32 when the model runs.
 
 ```python
@@ -1031,10 +1030,10 @@ server-path IoU and `onnx_shrunk_iou_drop` (`train.py:272-273`).
 | `best_checkpoint` | `best.ckpt` (PyTorch) | resume, re-export, `init_from` |
 | `metadata` | `metadata.json`: config, sweep table, preflight, data hashes | audits |
 
-Then `serve_gate_post` (`src/gates/serve_gate.py:46-66`) finds its sibling `train_<class>` Tasks by the pipeline's
+Then `serve_gate_post` (`src/gates/serve_gate.py:45-65`) finds its sibling `train_<class>` Tasks by the pipeline's
 `pipe: <id>` tag, downloads their `onnx_shrunk` + `onnx_meta`, and measures **all of them together** through the
-server's code path inside the container limits (8 GiB, `conf/serve/default.yaml`). It runs in a fresh process
-(`measure_isolated`) so that the download does not count towards peak memory.
+server's code path inside the production pod's memory (request 16 GiB minus a 2 GiB margin = 14 GiB, `conf/serve/default.yaml`). It
+runs in a fresh process (`serve_runner.run`, inside Docker when it answers) so that the download does not count towards peak memory.
 
 **Why test after training when `serve_gate_pre` already passed?** The pre gate used **untrained** models of the same
 architectures: same size, same speed. It catches "can never fit" before the GPU hours. The post gate checks the real
@@ -1071,12 +1070,12 @@ got = hashlib.sha256(open("models/road.onnx", "rb").read()).hexdigest()
 print("sha256 OK" if got == want else f"MISMATCH: {got} != {want}")
 ```
 
-Expect `sha256 OK`. A mismatch means you copied the full `onnx` instead of `onnx_shrunk`: the sidecar lists both
+Expect `sha256 OK`. A mismatch means you copied the full `onnx` instead of `onnx_shrunk`: the info file lists both
 hashes (`files.onnx` and `files.onnx_shrunk`), and production must match `onnx_shrunk`.
 
-**Why the sha256 check?** The sidecar is written on the agent from the file it produced. Matching hashes prove that
+**Why the sha256 check?** The info file is written on the agent from the file it produced. Matching hashes prove that
 the file on the server is that file, so a road mask in production can be traced back to the task, the commit and the
-data (`source` block in the sidecar).
+data (`source` block in the info file).
 
 ---
 
@@ -1108,7 +1107,7 @@ PNG (RGBA, e.g. 3000 x 2000)                                         server.py:2
 > of the four recipes, glues the pieces back together, settles arguments where two recipes claim the same spot,
 > paints each class its colour and tells the customer how many square metres each covers.
 
-### Block 1: the threshold comes from the sidecar
+### Block 1: the threshold comes from the info file
 
 `Chisel/server.py:93-100`, once per model at startup (`setup`).
 
@@ -1129,7 +1128,7 @@ if model.threshold is not None:        # semantic model: its own sidecar thresho
 ```
 
 So `"confidence": 0.13` for road in `DEFAULT_MODEL_SETTINGS` (`server.py:45-50`) is **ignored** for a semantic model.
-It was the old YOLO setting. Without a sidecar the server would take the YOLO path and fail on a semantic output.
+It was the old YOLO setting. Without an info file the server would take the YOLO path and fail on a semantic output.
 
 ### Block 2: probabilities to a 0/255 mask
 
@@ -1218,13 +1217,13 @@ Road claimed A, B and C but keeps only A: vegetation took B and building took C.
 | Tile size, input size | 1280 / 1280 | env `SLICE_SIZE`, `INPUT_SIZE` (`server.py:63, 67`) |
 | Threads | 2 workers, 2 onnxruntime threads per model | env `THREAD_POOL_SIZE` (`:61`); intra 2 **hardcoded** (`:118`) |
 | Pixel limit | 40,000,000 visible px, else empty masks | env `PIXEL_SIZE_LIMIT` (`:64`, `:309-315`) |
-| Threshold | sidecar `threshold` | **from the pipeline** (`onnx_meta`) |
+| Threshold | info file `threshold` | **from the pipeline** (`onnx_meta`) |
 | Class order (tie-break) | vegetation, building, water, road | env `MODEL_SETTINGS` or `DEFAULT_MODEL_SETTINGS` (`:26-51`) |
 | Colours | road `[0, 234, 255, 102]` (BGRA) | env `COLOR_DICTIONARY` (`:75-76`) |
 
-**Check your understanding.** *You retrain road and the new sidecar says threshold 0.45. What must you change in
+**Check your understanding.** *You retrain road and the new info file says threshold 0.45. What must you change in
 `server.py`?*
-Answer: nothing. Copy the new `road.onnx` and `road.onnx.json` and restart: the threshold is read from the sidecar at
+Answer: nothing. Copy the new `road.onnx` and `road.onnx.json` and restart: the threshold is read from the info file at
 startup (`server.py:93-100`).
 
 ---
@@ -1240,7 +1239,7 @@ startup (`server.py:93-100`).
 | G | its pixels pull the weights through 0.3 BCE (road x3) + 0.7 Dice | `best.ckpt` |
 | H | not used: train crops do not vote on the threshold (val does) | — |
 | I | not used either: the server-path check uses 32 **val** tiles | — |
-| K/L | what it taught lives in `models/road.onnx` (24.6 MB int8) with `threshold` from the sidecar | Chisel server |
+| K/L | what it taught lives in `models/road.onnx` (24.6 MB int8) with `threshold` from the info file | Chisel server |
 
 ---
 
@@ -1274,17 +1273,17 @@ first), a small image letterboxed 3x, a polygon over 40 M pixels (empty masks).
 
    Hydra looked for `conf/data/oem_raod.yaml` and lists every file in `conf/data/`. Nothing ran: the error comes
    before `main()`.
-2. `python -m src.orchestration.pipeline --config pipeline/pipeline_oem.yaml --dry-run --classes roads --param data.clearml_test_dataset_id=X`.
+2. `python -m src.orchestration.pipeline --config pipeline/pipeline_oem.yaml --dry-run --classes roads`.
    Output *(run here)*:
 
    ```
    unknown classes ['roads']; pipeline.yaml has ['building', 'road', 'water', 'vegetation']
    ```
 
-   From `pipeline.py:69-70`. Leave out `--param data.clearml_test_dataset_id=X` instead and you get the other guard:
+   From `pipeline.py:73-74`. Drop `--dry-run` instead and you get the other guard:
 
    ```
-   data.clearml_test_dataset_id is not set: pass --param data.clearml_test_dataset_id=<id> (the frozen test set made by python -m src.data.make_test_set --upload)
+   data.clearml_dataset_id is not set: pass --param data.clearml_dataset_id=<id> (the id printed by python -m src.data.upload)
    ```
 
 3. In a scratch copy of the Chisel `models/` folder, delete `"threshold"` from `road.onnx.json` and start the server.

@@ -26,7 +26,7 @@ Contents
 
 Aerial image crops come in from users. For each crop, a production service called **Chisel** answers: where are the
 **buildings, roads, water and vegetation**? It does this with **one model per class**, four models in one container
-(limits: 4 vCPU request, 8 vCPU limit, 8 GiB memory), on tiles of 1280 x 1280 pixels.
+(production pod "Chisel Model": CPU request 4 / limit 8 vCPU, memory request 16 GiB / limit 32 GiB), on tiles of 1280 x 1280 pixels.
 
 This repository is the **training side**: it trains one model per class, checks that the models will fit in the
 container *before* spending GPU time on them, and exports them in the form the service loads.
@@ -69,7 +69,7 @@ The whole project is one flow, from raw images to models running in the server. 
  STAGE 5  SERVING                 (serving/)             runs in: a COPY of the Chisel server
  ---------------------------------------------------------------------------------------------------------
    serving/chisel_server.patch + serving/postprocess_semantic.py: the server reads each model's threshold
-   from its sidecar and turns the probabilities into 0/255 masks (section 4.3)
+   from its info file and turns the probabilities into 0/255 masks (section 4.3)
 ```
 
 In words:
@@ -134,7 +134,7 @@ loss, epochs, gate limits). Code never hard-codes a setting; it reads `cfg.<key>
 | File / folder | Holds |
 |---|---|
 | `config.yaml` | the defaults, training / sweep / export settings, and `clearml.tunable`: the keys ClearML may change remotely |
-| `data/` | which LoveDA mask ids form each class: `building`, `road`, `water`, `vegetation` (one model each), `loveda` (all four in one model), `buildings` (legacy binary masks); `oem_building`, `oem_road`, `oem_water`, `oem_vegetation`, `oem` do the same for OpenEarthMap ids (`src/data/prepare_oem.py`) |
+| `data/` | which LoveDA mask ids form each class: `building`, `road`, `water`, `vegetation` (one model each), `loveda` (all four in one model), `buildings` (legacy binary masks); `oem_building`, `oem_road`, `oem_water`, `oem_vegetation` (tree + agriculture, the old definition), `oem_vegetation_tree` (trees only, OEM id 5: what the pipelines train), `oem` do the same for OpenEarthMap ids (`src/data/prepare_oem.py`) |
 | `architecture/`, `encoder/` | the network (Unet, FPN, DeepLabV3+) and its encoder and pretrained weights |
 | `loss/`, `preflight/`, `serve/` | loss weights; the data-gate limits; the serving-gate limits (the production container) |
 
@@ -294,7 +294,7 @@ src/gates/serve_gate.py
        random: export_onnx.export_untrained() for each class
                   -> export_onnx.compose_config()  -> model_factory.build_model()  -> export_onnx.export_model()
        tasks:  download the onnx artifacts of the train_<class> steps (found through the "pipe: <id>" tag)
-  3  measure_isolated() starts a NEW process:  python -m src.gates.serve_check
+  3  serve_runner.run() starts the check in a NEW process, inside Docker if it answers (serve.runner=auto):  python -m src.gates.serve_check
         src/__init__.py -> src/gates/serve_check.py: measure()  (uses serving/postprocess_semantic.py per tile
         and envinfo.peak_rss_gib for memory)  ->  evaluate()  -> writes the result json
   4  back in serve_gate: report to ClearML; on a violation -> clearml_utils.fail_gate(): mark failed, exit code 2
@@ -533,7 +533,7 @@ The pieces behind each step:
   for several. Validation accumulates true/false positives per class and logs **IoU and F1**; `val/iou` is the mean
   over classes and is the objective the best checkpoint and HPO follow.
 - **Sweep** (`src/training/sweep.py`). On the validation set it tries each test-time augmentation (`none`, `flip`, `d4`) at each
-  threshold from 0.30 to 0.70, records IoU/F1 per class, and picks the best row. This is how a threshold per class
+  threshold from 0.10 to 0.90, records IoU/F1 per class, and picks the best row. This is how a threshold per class
   is chosen.
 - **Metadata** (`src/training/metadata.py`). `metadata.json` freezes the run: resolved config, package versions, GPU, checkpoint
   hash, the sweep table, the best TTA and threshold (also per class), git status, the hash of every data file,
@@ -627,8 +627,9 @@ tiles of 1280 x 1280. It measures the time of a request and the peak memory, and
 > process, that peak would be counted (and on Linux a child process even inherits its parent's counter). So the gate
 > exports first, then starts a fresh process and reads *that* process's own peak (`VmHWM`).
 
-> **Important:** the numbers mean something only inside a container that enforces the real limits (a Kubernetes pod
-> or `docker --cpus=8 --memory=8g`). On Kaggle (4 CPUs, 30 GB) the gate says so in its warnings. Not covered:
+> **Important:** the peak memory is exact in any fresh process, but only a container that enforces the real limits (a
+> Kubernetes pod or `docker --cpus=4 --memory=16g`) also kills a set that is too big. `serve.runner: auto` uses Docker when it
+> is there; on Kaggle (4 CPUs, 30 GB, no Docker) the result says `limits_enforced: false`. The gate is peak <= 16 - 2 = 14 GiB. Not covered:
 > image decoding, alpha masking, winner-take-all, colouring and PNG encoding of the real server.
 
 ## 3.5 The pipeline code (`src/orchestration/pipeline.py`, `pipeline/pipeline.yaml`)
@@ -715,7 +716,7 @@ At the end of every training run, `export_model` wraps the network with a **sigm
 - output `probs`: float32 `(1, C, 1280, 1280)`, probabilities.
 
 It then loads the file with onnxruntime and checks it reproduces PyTorch (max difference about 1e-5, **Verified**).
-A sidecar `<class>.onnx.json` carries the class name and the **threshold chosen at "no TTA"**. Both are uploaded as
+An info file `<class>.onnx.json` (the Chisel server's code calls it the *sidecar*) carries the class name and the **threshold chosen at "no TTA"**. Both are uploaded as
 the task artifacts `onnx` and `onnx_meta`.
 
 ## 4.2 What the production server does (Chisel, read from its code)
@@ -736,8 +737,8 @@ rest of the server (slicing, thread pool, alpha mask, winner-take-all, colours, 
 tested against the server's own `letterbox` (`tests/test_postprocess_semantic.py`: IoU 1.0000 on six tile shapes,
 **Verified**).
 
-`serving/chisel_server.patch` is the change to the server's `server.py`: a model with a `<name>.onnx.json` sidecar uses
-the sidecar's threshold and `postprocess_semantic_masks`; a model without one keeps the YOLO path and its `confidence`.
+`serving/chisel_server.patch` is the change to the server's `server.py`: a model with a `<name>.onnx.json` info file uses
+the info file's threshold and `postprocess_semantic_masks`; a model without one keeps the YOLO path and its `confidence`.
 Apply it to a COPY of the server, copy `serving/postprocess_semantic.py` into its `libs/`, and put the four `.onnx` +
 `.onnx.json` files in its models folder. **Verified on a copy** (onnxruntime 1.28.0 as in the server lock file, the
 server's `predict()` called directly, no HTTP), with the 1-epoch models on RGBA images cut from LoveDA val:
@@ -1080,7 +1081,7 @@ def resolve_root(cfg) -> Path:
     return Path(cfg.data.root)
 ```
 
-`src/data/tiles.py`, lines 132 to 140:
+`src/data/tiles.py`, lines 141 to 149:
 
 ```python
     def image(self, i) -> np.ndarray:
@@ -1094,7 +1095,7 @@ def resolve_root(cfg) -> Path:
         return x
 ```
 
-`src/data/tiles.py`, lines 142 to 147:
+`src/data/tiles.py`, lines 151 to 156:
 
 ```python
     def mask(self, i) -> np.ndarray:
@@ -1105,7 +1106,7 @@ def resolve_root(cfg) -> Path:
         return (ids > 0)[None].astype(np.float32)
 ```
 
-`src/data/tiles.py`, lines 149 to 151:
+`src/data/tiles.py`, lines 158 to 160:
 
 ```python
     def __getitem__(self, i):
@@ -1200,7 +1201,7 @@ Read it as the list in section 3.1:
 3. Training: Lightning's `Trainer` with mixed precision on a GPU, the best checkpoint kept by `val/iou`, and early
    stopping after `train.patience` epochs without improvement. Then the best checkpoint is loaded back.
 4. Sweep: every TTA x threshold on the validation split; results to ClearML and `metadata.json`.
-5. ONNX: the model and its sidecar; the threshold is the best one **without TTA**, because the server does no TTA.
+5. ONNX: the model and its info file; the threshold is the best one **without TTA**, because the server does no TTA.
 6. Publish: the task is set to become read-only when it completes.
 
 ## 6.7 Loss and metrics (`src/training/module.py`)
@@ -1371,11 +1372,11 @@ def gate_preflight(cfg, task, reporter, root: Path, out_dir: Path) -> dict:
 
 ## 6.10 The serving measurement (`src/gates/serve_check.py`)
 
-`src/gates/serve_check.py`, lines 41 to 65:
+`src/gates/serve_check.py`, lines 47 to 71:
 
 ```python
 class Model:
-    """One ONNX file loaded the way the Chisel server loads it (server.py, ONNXModel), with its sidecar threshold.
+    """One ONNX file loaded the way the Chisel server loads it (server.py, ONNXModel), with its info-file threshold.
     `seconds` collects how long each run took."""
 
     def __init__(self, path: Path, intra: int):
@@ -1387,8 +1388,8 @@ class Model:
         self.session = ort.InferenceSession(str(path), sess_options=options, providers=["CPUExecutionProvider"])
         self.input = self.session.get_inputs()[0].name
         self.outputs = [x.name for x in self.session.get_outputs()]
-        sidecar = path.with_suffix(".onnx.json")
-        threshold = json.loads(sidecar.read_text()).get("threshold") if sidecar.exists() else None
+        info_path = path.with_suffix(".onnx.json")
+        threshold = json.loads(info_path.read_text()).get("threshold") if info_path.exists() else None
         self.threshold = threshold or DEFAULT_THRESHOLD
         self.lock, self.seconds = threading.Lock(), []
 
@@ -1401,7 +1402,7 @@ class Model:
         return postprocess_semantic_masks(outputs, (size, size), 1.0, (0.0, 0.0), size, self.threshold)
 ```
 
-`src/gates/serve_check.py`, lines 68 to 84:
+`src/gates/serve_check.py`, lines 74 to 90:
 
 ```python
 def request(models, tiles: int, size: int, pool, max_inflight: int) -> float:
@@ -1428,27 +1429,59 @@ def request(models, tiles: int, size: int, pool, max_inflight: int) -> float:
 This copies how the Chisel server runs its models, so the numbers mean the same thing:
 
 - `Model`: an onnxruntime CPU session with the server's options (2 threads per model, memory arena off), the threshold
-  from the sidecar, and a **lock**: one model runs one tile at a time, as in the server.
+  from the info file, and a **lock**: one model runs one tile at a time, as in the server.
 - `request`: one user request = every tile x every model, submitted to a thread pool of `--workers` (the server's
   `THREAD_POOL_SIZE`, 2), with at most `max(2 x workers, models)` jobs waiting. The wall time of this is the latency.
 
 ## 6.11 The serving gate as a task (`src/gates/serve_gate.py`)
 
-`src/gates/serve_gate.py`, lines 68 to 76:
+`src/gates/serve_runner.py`, lines 46 to 53:
 
 ```python
-def measure_isolated(model_dir: Path, s, out_json: Path) -> dict:
-    """Measure in a FRESH process: the export / download above would otherwise count in the peak memory."""
-    args = {"models": model_dir, "tiles": s.tiles, "size": s.tile_size, "repeats": s.repeats, "workers": s.workers,
-            "intra": s.intra, "cpu-limit": s.cpu_limit, "memory-limit-gib": s.memory_limit_gib,
-            "max-request-s": s.max_request_s, "mode": "diagnostic", "out": out_json}
-    cmd = [sys.executable, "-m", "src.gates.serve_check"]
-    cmd += [x for k, v in args.items() if v is not None for x in (f"--{k}", str(v))]
-    subprocess.run(cmd, check=True, cwd=REPO)
-    return json.loads(out_json.read_text())
+def check_args(models: str, out: str, **settings) -> list[str]:
+    """The arguments of src/gates/serve_check.py, the SAME for every runner: cpu_limit=4 -> ["--cpu-limit", "4"].
+    A setting that is None is left out. The check always runs in `diagnostic` mode: the caller decides pass or fail."""
+    args = ["--models", models, "--out", out, "--mode", "diagnostic"]
+    for key, value in settings.items():
+        if value is not None:
+            args += [f"--{key.replace('_', '-')}", str(value)]
+    return args
 ```
 
-`src/gates/serve_gate.py`, lines 79 to 105:
+`src/gates/serve_runner.py`, lines 78 to 105:
+
+```python
+def run(model_dir: Path, out_dir: Path, runner: str = "auto", **settings) -> dict:
+    """Check every .onnx in `model_dir` with `runner`. `settings` are the arguments of serve_check (tiles, size, repeats,
+    workers, intra, cpu_limit, memory_limit_gib, memory_margin_gib, max_request_s). Returns the check's result dict plus
+    "runner": "docker" | "process". A container killed for memory returns passed=False, not an error."""
+    if runner not in RUNNERS:
+        raise SystemExit(f"runner must be one of {RUNNERS}, not {runner!r}")
+    model_dir, out_dir = Path(model_dir).resolve(), Path(out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    result_file = out_dir / "result.json"
+    result_file.unlink(missing_ok=True)
+
+    have_docker = runner != "process" and docker_available()
+    if runner == "docker" and not have_docker:
+        raise SystemExit("runner=docker, but Docker does not answer (`docker info`): start Docker, or use runner=process")
+    if have_docker:
+        subprocess.run(["docker", "build", "-q", "-f", DOCKERFILE, "-t", IMAGE, "."], cwd=REPO, check=True,
+                       stdout=subprocess.DEVNULL)                                       # cached after the first time
+        command, name = docker_command(model_dir, out_dir, **settings), "docker"
+    else:
+        command, name = process_command(model_dir, out_dir, **settings), "process"
+
+    code = subprocess.run(command, cwd=REPO).returncode
+    if code == MEMORY_KILLED and have_docker:
+        return {"runner": name, "passed": False, "limits_enforced": True, "warnings": [],
+                "violations": [f"killed for memory: above {settings['memory_limit_gib']:g} GiB"]}
+    if code != 0:
+        raise SystemExit(f"the serve check ({name}) exited with code {code}")
+    return json.loads(result_file.read_text()) | {"runner": name}
+```
+
+`src/gates/serve_gate.py`, lines 68 to 100:
 
 ```python
 @hydra.main(config_path="../../conf", config_name="config", version_base="1.3")
@@ -1465,13 +1498,19 @@ def main(cfg: DictConfig):
              "folder": lambda: sorted(workdir.glob("*.onnx"))}[s.source]()
     print(f"[serve] source={s.source}: {[f.stem for f in files]}", flush=True)
 
-    res = {**measure_isolated(workdir, s, out_dir / "serve_check.json"), "source": s.source}
+    res = {**serve_runner.run(workdir, out_dir, s.runner, tiles=s.tiles, size=s.tile_size, repeats=s.repeats,
+                              workers=s.workers, intra=s.intra, cpu_limit=s.cpu_limit, memory_limit_gib=s.memory_limit_gib,
+                              memory_margin_gib=s.memory_margin_gib, max_request_s=s.max_request_s),
+           "source": s.source}
+    print(f"[serve] runner={res['runner']} limits_enforced={res['limits_enforced']}", flush=True)
     for key in ("request_mean_s", "request_p95_s", "peak_rss_gib", "cpu_cores_busy", "threads_in_use"):
-        reporter.scalar("serve", key, res[key], 0)
-        reporter.single(f"serve/{key}", res[key])
-    for name, sec in res["per_model_mean_s"].items():
+        if key in res:                                    # a container killed for memory has no timings
+            reporter.scalar("serve", key, res[key], 0)
+            reporter.single(f"serve/{key}", res[key])
+    for name, sec in res.get("per_model_mean_s", {}).items():
         reporter.scalar("serve/per_model_s", name, sec, 0)
     reporter.scalar("serve", "passed", float(res["passed"]), 0)
+    reporter.scalar("serve", "limits_enforced", float(res["limits_enforced"]), 0)
     (out_dir / "serve_gate.json").write_text(json.dumps(res, indent=2))
     if task:
         task.upload_artifact("serve_gate", artifact_object=res)
@@ -1485,50 +1524,65 @@ def main(cfg: DictConfig):
 - `main` gets the models (`serve.source`: `random` exports untrained ones before training, `tasks` downloads the
   ONNX files of this pipeline's train steps, `folder` uses local files), measures, reports to ClearML, and fails the
   gate on a violation.
-- `measure_isolated` runs the measurement in a **new process**. Exporting models uses a lot of memory; measured in
-  the same process, that would count as the models' peak.
+- `run` (in `src/gates/serve_runner.py`) starts the measurement in a **new process**, inside Docker when it answers
+  (`serve.runner: auto`), so the limits of the production pod are enforced. `check_args` builds the arguments once, the
+  same for both: Docker only adds the `docker run --cpus --memory` prefix. Exporting models uses a lot of memory;
+  measured in the same process, that would count as the models' peak.
 
 ## 6.12 The pipeline (`src/orchestration/pipeline.py`)
 
-`src/orchestration/pipeline.py`, lines 63 to 95:
+`src/orchestration/pipeline.py`, lines 67 to 112:
 
 ```python
-def plan(c, classes: list[str] | None = None) -> list[dict]:
+def plan(cfg, classes: list[str] | None = None) -> list[dict]:
     """The pipeline as plain data: one dict of add_step() arguments per step, in dependency order.
 
-    `c` is the pipeline YAML. `classes` limits the run to some of its classes (None = all of them): the train steps
+    `cfg` is the pipeline YAML. `classes` limits the run to some of its classes (None = all of them): the train steps
     and the serve gates then cover only those."""
-    names = classes or list(c.classes)
-    if unknown := [n for n in names if n not in c.classes]:
-        raise SystemExit(f"unknown classes {unknown}; pipeline.yaml has {list(c.classes)}")
+    names = classes or list(cfg.classes)
+    if unknown := [name for name in names if name not in cfg.classes]:
+        raise SystemExit(f"unknown classes {unknown}; pipeline.yaml has {list(cfg.classes)}")
+
     # what serve_gate_pre exports untrained: "road=unet:resnet34_imagenet,water=..."
-    serve_spec = ",".join(f"{n}={c.classes[n].architecture}:{c.classes[n].encoder}" for n in names)
-    check_data = c.get("check_data", DEFAULT_CHECK_DATA)
+    serve_spec = ",".join(f"{name}={cfg.classes[name].architecture}:{cfg.classes[name].encoder}" for name in names)
+    check_data = cfg.get("check_data", DEFAULT_CHECK_DATA)
 
     def step(name, kind, parents=(), extra=None):
-        """One step: clone of the base Task of `kind`, sent to its queue, with c.params + `extra` as Overrides."""
-        return {"name": name, "parents": list(parents), "base_task_project": c.project,
-                "base_task_name": c.steps[kind].task, "execution_queue": c.steps[kind].queue,
-                "parameter_override": overrides(c.params, extra or {})}
+        """One step: a clone of the base Task of `kind`, sent to its queue, with cfg.params + `extra` as Overrides
+        (`extra` wins on the same key)."""
+        return {"name": name,
+                "parents": list(parents),
+                "base_task_project": cfg.project,
+                "base_task_name": cfg.steps[kind].task,
+                "execution_queue": cfg.steps[kind].queue,
+                "parameter_override": overrides(cfg.params, extra or {})}
 
     def train_step(class_name):
-        cls = c.classes[class_name]
-        return step(f"train_{class_name}", "train", GATES,
-                    {**c.train_params, "data": cls.get("data", class_name), "architecture": cls.architecture,
-                     "encoder": cls.encoder, "loss": cls.get("loss")})
+        """train_<class>: waits for every gate; the class's data config, architecture, encoder and loss."""
+        class_cfg = cfg.classes[class_name]
+        return step(f"train_{class_name}", "train", parents=GATES,
+                    extra={**cfg.train_params,
+                           "data": class_cfg.get("data", class_name),
+                           "architecture": class_cfg.architecture,
+                           "encoder": class_cfg.encoder,
+                           "loss": class_cfg.get("loss")})
 
-    trains = [train_step(n) for n in names]
-    return [step("domain_check", "domain_check", extra={"data": check_data}),
-            step("label_check", "label_check", extra={"data": check_data}),
-            step("leakage_check", "leakage_check", extra={**c.get("leakage_params", {}), "data": check_data}),
-            step("serve_gate_pre", "serve_gate",
-                 extra={**c.serve_params, "serve.source": "random", "serve.spec": serve_spec}),
-            *trains,
-            step("serve_gate_post", "serve_gate", [t["name"] for t in trains],
-                 {**c.serve_params, "serve.source": "tasks"})]
+    # the three gates (same names as GATES), no parents: they run first and side by side
+    gates = [step("domain_check", "domain_check", extra={"data": check_data}),
+             step("label_check", "label_check", extra={"data": check_data}),
+             step("serve_gate_pre", "serve_gate",
+                  extra={**cfg.serve_params, "serve.source": "random", "serve.spec": serve_spec})]
+
+    trains = [train_step(name) for name in names]
+
+    # the exported models of every train step, served together
+    serve_gate_post = step("serve_gate_post", "serve_gate", parents=[train["name"] for train in trains],
+                           extra={**cfg.serve_params, "serve.source": "tasks"})
+
+    return [*gates, *trains, serve_gate_post]
 ```
 
-`src/orchestration/pipeline.py`, lines 102 to 111:
+`src/orchestration/pipeline.py`, lines 119 to 128:
 
 ```python
 def newest_base_task_id(project: str, name: str) -> str:
@@ -1540,19 +1594,20 @@ def newest_base_task_id(project: str, name: str) -> str:
 
     if not (tasks := Task.get_tasks(project_name=project, task_name=f"^{name}$", allow_archived=False)):
         raise SystemExit(f"no non-archived base task named {name!r} in project {project!r}")
-    return max(tasks, key=lambda t: t.data.created).id
+    return max(tasks, key=lambda task: task.data.created).id
 ```
 
-`src/orchestration/pipeline.py`, lines 114 to 122:
+`src/orchestration/pipeline.py`, lines 131 to 140:
 
 ```python
-def build(c, classes: list[str] | None = None):
+def build(cfg, classes: list[str] | None = None):
     """A PipelineController with one add_step() per planned step. Nothing runs until .start()."""
     from clearml import PipelineController
 
-    pipe = PipelineController(name=c.name, project=c.project, version=c.version, add_pipeline_tags=True)
-    for step in plan(c, classes):
-        project, name = step.pop("base_task_project"), step.pop("base_task_name")   # add_step takes the id, not these
+    pipe = PipelineController(name=cfg.name, project=cfg.project, version=cfg.version, add_pipeline_tags=True)
+    for step in plan(cfg, classes):
+        # add_step takes the base Task's id, not its project and name
+        project, name = step.pop("base_task_project"), step.pop("base_task_name")
         pipe.add_step(**step, base_task_id=newest_base_task_id(project, name))
     return pipe
 ```
@@ -1586,7 +1641,7 @@ def threshold_from_rows(rows: list[dict], metric: str, class_name: str) -> float
 ```python
 def export_model(network: torch.nn.Module, out: Path, names: list[str], size: int = SERVER_INPUT_SIZE,
                  opset: int = DEFAULT_OPSET, threshold: float | None = None, architecture: str = "") -> dict:
-    """Wrap `network` (logits) with a sigmoid, export to ONNX, check onnxruntime == PyTorch, write the sidecar json."""
+    """Wrap `network` (logits) with a sigmoid, export to ONNX, check onnxruntime == PyTorch, write the info file (json)."""
     import onnxruntime as ort
 
     model = torch.nn.Sequential(network.cpu().eval(), torch.nn.Sigmoid()).eval()
@@ -1606,11 +1661,11 @@ def export_model(network: torch.nn.Module, out: Path, names: list[str], size: in
     if diff > PARITY_TOLERANCE:
         raise RuntimeError(f"ONNX parity failed: {diff}")
 
-    sidecar = {"classes": names, "input_size": size, "input": "RGB float32 0..1 letterboxed, pad 114",
-               "output": "sigmoid probabilities (1, C, S, S)", "tta": "none", "threshold": threshold,
-               "architecture": architecture, "opset": opset}
-    out.with_suffix(".onnx.json").write_text(json.dumps(sidecar, indent=2))
-    return sidecar
+    info = {"classes": names, "input_size": size, "input": "RGB float32 0..1 letterboxed, pad 114",
+            "output": "sigmoid probabilities (1, C, S, S)", "tta": "none", "threshold": threshold,
+            "architecture": architecture, "opset": opset}
+    out.with_suffix(".onnx.json").write_text(json.dumps(info, indent=2))
+    return info
 ```
 
 **What it does.**
@@ -1619,7 +1674,7 @@ def export_model(network: torch.nn.Module, out: Path, names: list[str], size: in
 - `export_model`: adds a sigmoid to the network (the file outputs probabilities), exports with a fixed input of
   `(1, 3, size, size)` (1280, the server's input size), then **runs the file with onnxruntime and compares it with
   PyTorch** on the same random input; a difference above 1e-3
-  stops the run. Last, it writes the sidecar `<class>.onnx.json` with the class name and the threshold.
+  stops the run. Last, it writes the info file `<class>.onnx.json` with the class name and the threshold.
 
 ## 6.14 Making the file smaller (`src/shrink.py`)
 
@@ -1870,7 +1925,7 @@ on the `kaggle` queue with GPU 0. The last line keeps running; the agent stops w
 
 ## 6.19 Which settings ClearML may change (`conf/config.yaml`)
 
-`conf/config.yaml`, lines 95 to 129:
+`conf/config.yaml`, lines 100 to 139:
 
 ```yaml
   tunable:
@@ -1894,18 +1949,23 @@ on the `kaggle` queue with GPU 0. The last line keeps running; the agent stops w
     - augment.vflip
     - augment.rot90
     - augment.photometric.enabled
+    - augment.scale.enabled
+    - augment.scale.p
+    - augment.edges.enabled
+    - augment.edges.p
     - data.root
     - data.clearml_dataset_id
-    - data.clearml_test_dataset_id
     - preflight.enabled
     - preflight.domain_shift.mode
     - preflight.production.clearml_dataset_id
     - preflight.production.dir
     - preflight.label_balance.mode
-    - leakage.mode
     - serve.source
     - serve.spec
+    - serve.runner
+    - serve.cpu_limit
     - serve.memory_limit_gib
+    - serve.memory_margin_gib
     - serve.max_request_s
     - serve.tiles
 ```
