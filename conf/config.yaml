@@ -131,6 +131,9 @@ clearml:                      # everything under here is about ClearML, not abou
     - preflight.label_balance.mode
     - serve.source
     - serve.spec
+    - serve.runner
+    - serve.cpu_limit
     - serve.memory_limit_gib
+    - serve.memory_margin_gib
     - serve.max_request_s
     - serve.tiles

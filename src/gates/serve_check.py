@@ -1,12 +1,18 @@
-"""python -m src.gates.serve_check --models models [--tiles 4] [--memory-limit-gib 8] [--max-request-s 30]
+"""python -m src.gates.serve_check --models models [--tiles 4] [--memory-limit-gib 16] [--memory-margin-gib 2] [--max-request-s 30]
+
+This file MEASURES. Where it runs (inside Docker with the limits enforced, or in a fresh process) is chosen by
+src/gates/serve_runner.py, which starts this same command either way.
 
 Resource check of the PRODUCTION inference path: every .onnx in --models is loaded into ONE process, as the Chisel
 server does, and requests of --tiles tiles of 1280 x 1280 run through the same pattern:
   * onnxruntime CPU sessions with the server's options (2 intra-op threads, 1 inter-op, memory arena off)
   * a thread pool of --workers (server default 2), one lock per model, at most max(2*workers, n_models) jobs in flight
   * per tile and model: preprocess (RGB/255, CHW) -> session.run -> serving/postprocess_semantic.py
-It reports latency, peak memory and the average number of busy CPU cores, and fails (exit code 2) above the memory or
-latency limit. Only meaningful inside a container that enforces the real limits (docker --cpus/--memory, a k8s pod).
+It reports latency, peak memory and the average number of busy CPU cores, and fails (exit code 2) when the peak memory is
+ABOVE memory_limit_gib - memory_margin_gib (inclusive: exactly equal passes) or the request is slower than max_request_s.
+The limits are those of the production pod "Chisel Model": memory request 16 GiB (limit 32), CPU request 4 (limit 8). The
+margin covers what this check leaves out (image decoding, full-size masks, the web server). The peak is exact in any process,
+but only a container that enforces the limits (docker --cpus/--memory, a k8s pod) also KILLS a model set that is too big.
 Not covered: image decoding, alpha masking, winner-take-all, colouring and PNG encoding of the real server.
 
 cover if the model is able to run on chisel server with the specified resource limits and request patterns. before and after training
@@ -111,28 +117,32 @@ def measure(files: list[Path], tiles: int = 1, size: int = 1280, repeats: int = 
             "cgroup_cpus": cg_cpu, "cgroup_mem_gib": cg_mem, "host_cpus": os.cpu_count()}
 
 
-def evaluate(res: dict, cpu_limit: float, memory_limit_gib: float, max_request_s: float | None) -> dict:
+def evaluate(res: dict, cpu_limit: float, memory_limit_gib: float, memory_margin_gib: float,
+             max_request_s: float | None) -> dict:
     """Add `violations`, `warnings` and `passed` to a measure() result. A limit is broken only when the value is
-    ABOVE it (equal passes). Missing container limits are warnings, not violations."""
+    ABOVE it (equal passes). The memory budget is the pod's memory request minus the margin. Missing container limits
+    are warnings, not violations."""
     warnings, violations = [], []
+    budget = memory_limit_gib - memory_margin_gib
     if res["cgroup_cpus"] is None:
         warnings.append("no CPU cgroup limit detected: not inside the production envelope")
     elif res["cgroup_cpus"] < cpu_limit:
         warnings.append(f"container limited to {res['cgroup_cpus']:.1f} CPUs < cpu_limit {cpu_limit}")
     if res["cgroup_mem_gib"] is None:
         warnings.append("no memory cgroup limit detected: peak RSS is measured, the limit is not enforced")
-    if res["peak_rss_gib"] > memory_limit_gib:
-        violations.append(f"peak_rss {res['peak_rss_gib']:.2f} GiB > {memory_limit_gib} GiB")
+    if res["peak_rss_gib"] > budget:
+        violations.append(f"peak_rss {res['peak_rss_gib']:.2f} GiB > {budget:g} GiB "
+                          f"({memory_limit_gib:g} GiB memory request - {memory_margin_gib:g} GiB margin)")
     if max_request_s is not None and res["request_p95_s"] > max_request_s:
         violations.append(f"request p95 {res['request_p95_s']:.2f}s > {max_request_s}s "
                           f"for {res['tiles_per_request']} tile(s)")
     # a pass without enforced limits (a Mac, a Kaggle notebook) is a rough guide, not the verdict: say so in the result
     limits_enforced = res["cgroup_cpus"] is not None and res["cgroup_mem_gib"] is not None
-    return {**res, "passed": not violations, "limits_enforced": limits_enforced, "violations": violations,
-            "warnings": warnings}
+    return {**res, "passed": not violations, "limits_enforced": limits_enforced, "memory_budget_gib": budget,
+            "violations": violations, "warnings": warnings}
 
 
-def main():
+def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser()
     ap.add_argument("--models", default="models", help="folder with the .onnx files (or a single file)")
     ap.add_argument("--tiles", type=int, default=1, help="1280x1280 tiles per request")
@@ -140,18 +150,24 @@ def main():
     ap.add_argument("--repeats", type=int, default=3)
     ap.add_argument("--workers", type=int, default=2, help="server THREAD_POOL_SIZE")
     ap.add_argument("--intra", type=int, default=2, help="onnxruntime threads per model (server: 2)")
-    ap.add_argument("--cpu-limit", type=float, default=8.0)
-    ap.add_argument("--memory-limit-gib", type=float, default=8.0)
+    # the defaults are those of conf/serve/default.yaml (tests/test_serve_runner.py keeps them equal)
+    ap.add_argument("--cpu-limit", type=float, default=4.0, help="the pod's CPU request")
+    ap.add_argument("--memory-limit-gib", type=float, default=16.0, help="the pod's memory request")
+    ap.add_argument("--memory-margin-gib", type=float, default=2.0, help="kept free for what this check does not model")
     ap.add_argument("--max-request-s", type=float, default=None)
     ap.add_argument("--mode", choices=["gate", "diagnostic"], default="gate")
     ap.add_argument("--out", default=None, help="write the result json here")
-    a = ap.parse_args()
+    return ap
+
+
+def main():
+    a = parser().parse_args()
 
     models_path = Path(a.models)
     if not (files := sorted(models_path.glob("*.onnx")) if models_path.is_dir() else [models_path]):
         raise SystemExit(f"no .onnx files in {models_path}")
     res = evaluate(measure(files, a.tiles, a.size, a.repeats, a.workers, a.intra),
-                   a.cpu_limit, a.memory_limit_gib, a.max_request_s)
+                   a.cpu_limit, a.memory_limit_gib, a.memory_margin_gib, a.max_request_s)
     print(json.dumps(res, indent=2))
     if a.out:
         Path(a.out).write_text(json.dumps(res, indent=2))

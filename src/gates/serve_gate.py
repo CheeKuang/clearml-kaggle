@@ -1,7 +1,10 @@
 """python -m src.gates.serve_gate [hydra overrides]   (conf/serve/default.yaml)
 
-ClearML Task around src/gates/serve_check.py: can ALL production models run together inside the container limits
-(4 vCPU request / 8 vCPU limit / 8 GiB for the whole container)? `serve.source` chooses the models:
+ClearML Task around src/gates/serve_check.py: can ALL production models run together inside the production pod "Chisel
+Model" (CPU 4 request / 8 limit, memory 16 GiB request / 32 limit)? The gate is: peak memory <= memory request - margin
+(conf/serve/default.yaml). `serve.runner` chooses where the check runs (src/gates/serve_runner.py): inside Docker with the
+limits enforced, or, when there is no Docker (a Kaggle notebook), in a fresh process with the exact peak measured.
+`serve.source` chooses the models:
   random  untrained models of `serve.spec` ("class=architecture:encoder,..."), exported to ONNX. Same cost as trained
           ones, so this runs BEFORE training and stops a pipeline that could never fit.
   tasks   the ONNX artifacts of the sibling `train_<class>` steps (found by this Task's "pipe: <id>" tag). AFTER training.
@@ -13,8 +16,6 @@ from __future__ import annotations
 import faulthandler
 import json
 import shutil
-import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -28,8 +29,7 @@ from omegaconf import DictConfig
 
 from ..common.clearml_utils import Reporter, fail_gate, init_clearml
 from ..export_onnx import export_untrained
-
-REPO = Path(__file__).resolve().parents[2]
+from . import serve_runner
 
 
 def models_from_spec(spec: str, workdir: Path, size: int) -> list[Path]:
@@ -65,17 +65,6 @@ def models_from_pipeline(task, workdir: Path) -> list[Path]:
     return sorted(files)
 
 
-def measure_isolated(model_dir: Path, s, out_json: Path) -> dict:
-    """Measure in a FRESH process: the export / download above would otherwise count in the peak memory."""
-    args = {"models": model_dir, "tiles": s.tiles, "size": s.tile_size, "repeats": s.repeats, "workers": s.workers,
-            "intra": s.intra, "cpu-limit": s.cpu_limit, "memory-limit-gib": s.memory_limit_gib,
-            "max-request-s": s.max_request_s, "mode": "diagnostic", "out": out_json}
-    cmd = [sys.executable, "-m", "src.gates.serve_check"]
-    cmd += [x for k, v in args.items() if v is not None for x in (f"--{k}", str(v))]
-    subprocess.run(cmd, check=True, cwd=REPO)
-    return json.loads(out_json.read_text())
-
-
 @hydra.main(config_path="../../conf", config_name="config", version_base="1.3")
 def main(cfg: DictConfig):
     cfg.clearml.task_name = "serve-gate"                        # stable name: the pipeline finds the base task by it
@@ -90,11 +79,16 @@ def main(cfg: DictConfig):
              "folder": lambda: sorted(workdir.glob("*.onnx"))}[s.source]()
     print(f"[serve] source={s.source}: {[f.stem for f in files]}", flush=True)
 
-    res = {**measure_isolated(workdir, s, out_dir / "serve_check.json"), "source": s.source}
+    res = {**serve_runner.run(workdir, out_dir, s.runner, tiles=s.tiles, size=s.tile_size, repeats=s.repeats,
+                              workers=s.workers, intra=s.intra, cpu_limit=s.cpu_limit, memory_limit_gib=s.memory_limit_gib,
+                              memory_margin_gib=s.memory_margin_gib, max_request_s=s.max_request_s),
+           "source": s.source}
+    print(f"[serve] runner={res['runner']} limits_enforced={res['limits_enforced']}", flush=True)
     for key in ("request_mean_s", "request_p95_s", "peak_rss_gib", "cpu_cores_busy", "threads_in_use"):
-        reporter.scalar("serve", key, res[key], 0)
-        reporter.single(f"serve/{key}", res[key])
-    for name, sec in res["per_model_mean_s"].items():
+        if key in res:                                    # a container killed for memory has no timings
+            reporter.scalar("serve", key, res[key], 0)
+            reporter.single(f"serve/{key}", res[key])
+    for name, sec in res.get("per_model_mean_s", {}).items():
         reporter.scalar("serve/per_model_s", name, sec, 0)
     reporter.scalar("serve", "passed", float(res["passed"]), 0)
     reporter.scalar("serve", "limits_enforced", float(res["limits_enforced"]), 0)

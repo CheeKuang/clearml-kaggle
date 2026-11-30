@@ -1,7 +1,11 @@
-# serve_gate: can ALL the production models run together inside the container limits?
+# serve_gate: can ALL the production models run together inside the production pod "Chisel Model"?
+#   production pod:  CPU request 4 / limit 8 vCPU,  memory request 16 / limit 32 GiB
 # It reproduces the Chisel server's inference path (src/gates/serve_check.py): onnxruntime CPU sessions, thread pool,
-# 1280 x 1280 tiles. Only meaningful on an agent that enforces the real limits (docker --cpus / --memory, k8s pod).
+# 1280 x 1280 tiles. The gate: peak memory <= memory_limit_gib - memory_margin_gib (inclusive).
 mode: gate                # gate = fail the Task (exit code 2) on a violation | diagnostic = report only
+runner: auto              # where the check runs (src/gates/serve_runner.py):
+                          #   auto    = inside Docker if it answers (limits ENFORCED), else a fresh process (exact peak, not enforced)
+                          #   docker  = Docker, or fail with a clear message     process = always a fresh process
 source: random            # random = untrained models listed in `spec` (before training; same cost as trained ones)
                           # tasks  = ONNX artifacts of the pipeline's train_<class> steps (after training)
                           # folder = the .onnx files in `folder`
@@ -12,6 +16,7 @@ tiles: 1                  # tiles per request: 1 = a crop up to 1280 x 1280
 repeats: 3                # number of times to repeat the request for averaging or stability
 workers: 2                # the server's THREAD_POOL_SIZE (number of worker threads handling requests)
 intra: 2                  # onnxruntime threads per model (the server uses 2)
-cpu_limit: 8              # production container: 4 vCPU request, 8 vCPU limit, 8 GiB memory
-memory_limit_gib: 8
-max_request_s: null       # p95 request time limit in seconds (null = report only)
+cpu_limit: 4              # the pod's CPU REQUEST (guaranteed). The limit of 8 is only spare capacity, so a docker run uses 4
+memory_limit_gib: 16      # the pod's memory REQUEST (guaranteed). Above it the pod can be evicted; above 32 GiB it is killed
+memory_margin_gib: 2      # kept free for what the check leaves out (image decoding, full-size masks, the web server)
+max_request_s: null       # p95 request time limit in seconds (null = report only: ARM Docker on a Mac is not the production CPU)
