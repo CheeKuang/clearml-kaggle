@@ -5,7 +5,7 @@
   B_freeze8     Unet / ResNet-34, encoder frozen to epoch 8, then unfrozen (experiment 2)
   C_segformer   SegFormer b0
   best_mix      road + building from A, water + vegetation from B
-Each model = the onnx_shrunk file and its sidecar of the ClearML training task. Usage: python tools/build_variant_folders.py <out dir>"""
+Each model = the onnx_shrunk file and its info file of the ClearML training task. Usage: python tools/build_variant_folders.py <out dir>"""
 import json
 import shutil
 import sys

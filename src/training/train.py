@@ -11,7 +11,7 @@ What a run does, in order (each step is a numbered block in main() at the bottom
   6. Write metadata.json and upload everything to ClearML.
 
 Words used below:
-  sidecar      road.onnx.json, the small file next to road.onnx; the server reads the threshold from it
+  info file    road.onnx.json, the small file next to road.onnx; the server reads the threshold from it
   shrunk       the same ONNX with its weights stored as int8 (about 4x smaller): the file production gets
   TTA          test-time augmentation: average the model over flipped / rotated copies (the server does none)
   provenance   where a result came from: commit, packages, data hashes, task id
@@ -236,8 +236,8 @@ def export_for_server(cfg, task, reporter, module, sweep_table, root: Path, out_
 
       onnx/<class>.onnx          the model: RGB/255 in, sigmoid probabilities out, 1280 x 1280
       onnx/shrunk/<class>.onnx   the same with int8 weights: the file production gets
-      onnx/<class>.onnx.json     the sidecar: classes, threshold, sha256 of both files, task id, commit, scores
-    Returns the sidecar's "files" block."""
+      onnx/<class>.onnx.json     the info file: classes, threshold, sha256 of both files, task id, commit, scores
+    Returns the info file's "files" block."""
     export_cfg, names = cfg.export.onnx, class_names(cfg.data)
     one_class = len(names) == 1
 
@@ -250,16 +250,16 @@ def export_for_server(cfg, task, reporter, module, sweep_table, root: Path, out_
     export_model(module.model, onnx_path, names, export_cfg.size, threshold=threshold,
                  architecture=f"{cfg.model.arch}/{cfg.model.encoder_name}")
 
-    # Shrink to int8, and write into the sidecar where the files came from (so production can be traced back).
+    # Shrink to int8, and write into the info file where the files came from (so production can be traced back).
     git = git_state()
     source = {"task_id": task.id if task else None,
               "task_url": task.get_output_log_web_page() if task else None,
               "commit": git["commit"],
               "uncommitted_changes": any(not line.startswith("??") for line in git["status"])}
     files = shrink_and_record(onnx_path, export_cfg.shrink, source)
-    sidecar_path = onnx_path.with_suffix(".onnx.json")
-    sidecar = json.loads(sidecar_path.read_text())
-    reporter.params("Run", {f"{name}_sha256": info["sha256"] for name, info in sidecar["files"].items()})
+    info_path = onnx_path.with_suffix(".onnx.json")
+    info = json.loads(info_path.read_text())
+    reporter.params("Run", {f"{name}_sha256": entry["sha256"] for name, entry in info["files"].items()})
 
     # Score both files through the server's own pre/post-processing. The server only divides by 255, so a model
     # trained with mean/std normalisation cannot be scored this way.
@@ -274,11 +274,11 @@ def export_for_server(cfg, task, reporter, module, sweep_table, root: Path, out_
         for name, value in scores.items():
             reporter.single(name, value)
         print(f"[export] server-path scores on {len(check_tiles)} {cfg.sweep.split} tiles: {scores}", flush=True)
-        sidecar["server_path_iou"] = {"tiles": len(check_tiles), **scores}
-        sidecar_path.write_text(json.dumps(sidecar, indent=2))
+        info["server_path_iou"] = {"tiles": len(check_tiles), **scores}
+        info_path.write_text(json.dumps(info, indent=2))
 
-    upload(task, **files, onnx_meta=sidecar_path)
-    return sidecar["files"]
+    upload(task, **files, onnx_meta=info_path)
+    return info["files"]
 
 
 # ---------------------------------------------------------------------------------------------------------------------

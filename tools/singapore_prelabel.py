@@ -4,7 +4,7 @@
 
 For each crop (RGBA PNG, transparent outside the drawn circle):
   1. slice it into 1280 px pieces at NATIVE scale (pad 0), as the server does with a large image, and run the four deployed
-     ONNX models at their own sidecar thresholds -> a full-size binary mask per class;
+     ONNX models at their own info-file thresholds -> a full-size binary mask per class;
   2. pick TILE px squares that lie completely inside the opaque area (a fixed number per crop, by crop type);
   3. save the tile and the cut-out pre-label masks.
 Outputs under --out:  tiles/<id>.png, prelabel/<class>/<id>.png (0/255), tiles.csv (id, crop, type, area, row, col, scratch).

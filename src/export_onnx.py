@@ -10,11 +10,11 @@ Contract of the exported file (matches libs/preprocess.py of the server):
   input   "images"  float32 (1, 3, S, S)   RGB scaled to 0..1 (no mean/std), letterboxed to S x S, pad value 114
   output  "probs"   float32 (1, C, S, S)   sigmoid probabilities, C = number of classes (1 per production model)
   S = --size, default 1280 (the server's input size)
-A sidecar <out>.json carries the class name(s) and the threshold the server should use (best at TTA "none",
+An info file <out>.json carries the class name(s) and the threshold the server should use (best at TTA "none",
 because the server does no test-time augmentation). The server needs the matching post-processing:
 serving/postprocess_semantic.py.
 After training, src.training.train also shrinks the file (shrunk/<class>.onnx, the one for production), writes the
-train Task id, git commit and the sha256 of both files into the sidecar, and checks both through the server's
+train Task id, git commit and the sha256 of both files into the info file, and checks both through the server's
 pre/post-processing (validate_onnx).
 
 Words used below:
@@ -89,7 +89,7 @@ def best_threshold_without_tta(metadata_path: str | None, class_name: str) -> fl
 
 def export_model(network: torch.nn.Module, out: Path, names: list[str], size: int = SERVER_INPUT_SIZE,
                  opset: int = DEFAULT_OPSET, threshold: float | None = None, architecture: str = "") -> dict:
-    """Wrap `network` (logits) with a sigmoid, export to ONNX, check onnxruntime == PyTorch, write the sidecar json."""
+    """Wrap `network` (logits) with a sigmoid, export to ONNX, check onnxruntime == PyTorch, write the info file (json)."""
     import onnxruntime as ort
 
     model = torch.nn.Sequential(network.cpu().eval(), torch.nn.Sigmoid()).eval()
@@ -109,16 +109,16 @@ def export_model(network: torch.nn.Module, out: Path, names: list[str], size: in
     if diff > PARITY_TOLERANCE:
         raise RuntimeError(f"ONNX parity failed: {diff}")
 
-    sidecar = {"classes": names, "input_size": size, "input": "RGB float32 0..1 letterboxed, pad 114",
-               "output": "sigmoid probabilities (1, C, S, S)", "tta": "none", "threshold": threshold,
-               "architecture": architecture, "opset": opset}
-    out.with_suffix(".onnx.json").write_text(json.dumps(sidecar, indent=2))
-    return sidecar
+    info = {"classes": names, "input_size": size, "input": "RGB float32 0..1 letterboxed, pad 114",
+            "output": "sigmoid probabilities (1, C, S, S)", "tta": "none", "threshold": threshold,
+            "architecture": architecture, "opset": opset}
+    out.with_suffix(".onnx.json").write_text(json.dumps(info, indent=2))
+    return info
 
 
 def shrink_and_record(onnx_path: Path, shrink, source: dict) -> dict[str, Path]:
     """Shrink `onnx_path` (if enabled) to shrunk/<same name>, then add `source` (task, commit) and the sha256 and size
-    of every file to the sidecar, so a file in production can be traced to its run. Returns {artifact name: path}."""
+    of every file to the info file, so a file in production can be traced to its run. Returns {artifact name: path}."""
     from .shrink import shrink_onnx_weights
     from .training.metadata import sha256_file
 
@@ -127,13 +127,13 @@ def shrink_and_record(onnx_path: Path, shrink, source: dict) -> dict[str, Path]:
         files["onnx_shrunk"] = onnx_path.parent / "shrunk" / onnx_path.name
         shrink_onnx_weights(str(onnx_path), str(files["onnx_shrunk"]), method=shrink.method,
                             ir_version=shrink.ir_version)
-    sidecar_path = onnx_path.with_suffix(".onnx.json")
-    sidecar = json.loads(sidecar_path.read_text())
-    sidecar["source"] = source
-    sidecar["files"] = {name: {"file": str(path.relative_to(onnx_path.parent)), "sha256": sha256_file(path),
-                               "bytes": path.stat().st_size}
-                        for name, path in files.items()}
-    sidecar_path.write_text(json.dumps(sidecar, indent=2))
+    info_path = onnx_path.with_suffix(".onnx.json")
+    info = json.loads(info_path.read_text())
+    info["source"] = source
+    info["files"] = {name: {"file": str(path.relative_to(onnx_path.parent)), "sha256": sha256_file(path),
+                           "bytes": path.stat().st_size}
+                    for name, path in files.items()}
+    info_path.write_text(json.dumps(info, indent=2))
     return files
 
 
@@ -259,9 +259,9 @@ def main():
         model.load_state_dict({k[len("model."):]: v for k, v in state.items() if k.startswith("model.")}, strict=True)
     names = list(cfg.data.classes.keys()) if cfg.data.get("classes") else ["building"]
     threshold = best_threshold_without_tta(a.metadata, names[0]) if len(names) == 1 else None
-    sidecar = export_model(model, Path(a.out), names, a.size, a.opset, threshold,
-                           f"{cfg.model.arch}/{cfg.model.encoder_name}")
-    print("[export] sidecar:", json.dumps(sidecar))
+    info = export_model(model, Path(a.out), names, a.size, a.opset, threshold,
+                       f"{cfg.model.arch}/{cfg.model.encoder_name}")
+    print("[export] info file:", json.dumps(info))
 
 
 if __name__ == "__main__":

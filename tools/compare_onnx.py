@@ -1,7 +1,7 @@
-"""Score exported ONNX models on the same 120 val crops at the server's own scale (native), each at its own sidecar threshold.
+"""Score exported ONNX models on the same 120 val crops at the server's own scale (native), each at its own info-file threshold.
 
   python tools/compare_onnx.py <class> <data config> name=task:<ClearML task id> name=file:<path to .onnx> ...
-A "task:" model is the onnx_shrunk + onnx_meta artifacts of that training task; a "file:" model needs its <file>.json sidecar next to it."""
+A "task:" model is the onnx_shrunk + onnx_meta artifacts of that training task; a "file:" model needs its <file>.json info file next to it."""
 import json
 import sys
 import warnings

@@ -3,7 +3,7 @@
   python tools/singapore_compare.py <class> <model A .onnx> <model B .onnx> [--n 40] [--out data/singapore/compare_<class>.html]
 
 A model may also be `flex`: the deployed flex model, read from data/singapore/prelabel/<class>/ (already computed).
-Each .onnx needs its .onnx.json sidecar (threshold). Predictions are made the server's way: 1280 px slices of the full crop at
+Each .onnx needs its .onnx.json info file (threshold). Predictions are made the server's way: 1280 px slices of the full crop at
 native scale (see singapore_prelabel.py), then cut to the tile.
 The page shows image | left | right, with A and B in a random order per tile (blind). Keys: 1 = left better, 2 = right better,
 3 = same, Backspace = back. Results stay in the browser (localStorage) and the "Download results" button saves a JSON; the score

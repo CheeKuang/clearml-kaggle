@@ -111,7 +111,7 @@ def run(model_dir: Path, out_dir: Path, runner: str = "auto", **settings) -> dic
 
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--models", required=True, help="folder with the .onnx files (and their .onnx.json sidecars)")
+    ap.add_argument("--models", required=True, help="folder with the .onnx files (and their .onnx.json info files)")
     ap.add_argument("--runner", choices=RUNNERS, default="auto")
     ap.add_argument("--out", default=None, help="write the result json here")
     ap.add_argument("--mode", choices=["gate", "diagnostic"], default="gate", help="gate = exit code 2 on a violation")

@@ -2,20 +2,20 @@
 
   python tools/rescore_thresholds.py data/candidates/water_aug_ft/water.onnx --data oem_water --tiles 150 --start 0.05 --stop 0.60
   python tools/rescore_thresholds.py data/candidates/water_aug_ft/water.onnx --data oem_water --tiles 32 --start 0.30 --stop 0.30
-      (32 tiles at the sidecar's threshold: reproduces the server_path_iou that the training run wrote into the sidecar)
+      (32 tiles at the info file's threshold: reproduces the server_path_iou that the training run wrote into the info file)
 
-Why: the threshold in the sidecar is the best one the training sweep tried (conf/config.yaml sweep.thresholds, 0.30 to 0.90).
+Why: the threshold in the info file is the best one the training sweep tried (conf/config.yaml sweep.thresholds, 0.30 to 0.90).
 When it sits on the EDGE of that range (water: 0.30), the real best may lie outside it, and only a wider range can tell.
 
 What main() does, in order:
-  1. Read the sidecar next to the .onnx, and the config of the class (--data).
+  1. Read the info file next to the .onnx, and the config of the class (--data).
   2. Pick --tiles random tiles of the split (the same tiles for the same --seed).
   3. For each tile: run the model ONCE, as the server does for a piece of a large image (native scale, the rest of the
      1280 x 1280 tile filled with 0), then count tp / fp / fn for EVERY threshold from that one output.
-  4. Print IoU, precision, recall and F1 per threshold; mark the best one and the sidecar's.
+  4. Print IoU, precision, recall and F1 per threshold; mark the best one and the info file's.
 
 Words used below:
-  threshold   the probability above which a pixel counts as the class (the server reads it from the sidecar)
+  threshold   the probability above which a pixel counts as the class (the server reads it from the info file)
   native      a tile at its own scale, as the server sees a piece of a large image (97 % of Chisel crops are > 1280 px)
   tp/fp/fn    true positive (marked, right), false positive (marked, wrong), false negative (missed)
   IoU         tp / (tp + fp + fn), from counts summed over ALL tiles (never a mean of per-tile IoU)
@@ -77,12 +77,12 @@ def scores(counts: np.ndarray) -> dict[str, np.ndarray]:
             "f1": 2 * tp / (2 * tp + fp + fn + EPS)}
 
 
-def print_table(thresholds: np.ndarray, table: dict[str, np.ndarray], sidecar_threshold: float) -> int:
+def print_table(thresholds: np.ndarray, table: dict[str, np.ndarray], info_threshold: float) -> int:
     """One line per threshold. Returns the index of the best IoU (the first one on a tie, as the sweep does)."""
     best = int(np.argmax(table["iou"]))
     print(f"\n{'threshold':>9} {'IoU':>7} {'precision':>10} {'recall':>8} {'F1':>7}")
     for i, threshold in enumerate(thresholds):
-        notes = (" <- best" if i == best else "") + (" <- sidecar" if round(sidecar_threshold, THRESHOLD_DECIMALS) == threshold else "")
+        notes = (" <- best" if i == best else "") + (" <- info file" if round(info_threshold, THRESHOLD_DECIMALS) == threshold else "")
         print(f"{threshold:9.2f} {table['iou'][i]:7.4f} {table['precision'][i]:10.4f} {table['recall'][i]:8.4f} "
               f"{table['f1'][i]:7.4f}{notes}")
     return best
@@ -90,7 +90,7 @@ def print_table(thresholds: np.ndarray, table: dict[str, np.ndarray], sidecar_th
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("onnx", help="the exported .onnx (its .onnx.json sidecar must sit next to it)")
+    ap.add_argument("onnx", help="the exported .onnx (its .onnx.json info file must sit next to it)")
     ap.add_argument("--data", required=True, help="data config of the class, e.g. oem_water, oem_vegetation_tree")
     ap.add_argument("--root", default="data/oem_416", help="prepared dataset: <root>/<split>/{images,masks}")
     ap.add_argument("--split", default="val")
@@ -101,15 +101,15 @@ def main():
     ap.add_argument("--step", type=float, default=0.05)
     a = ap.parse_args()
 
-    # 1. the sidecar and the class config
+    # 1. the info file and the class config
     onnx_path = Path(a.onnx)
-    sidecar = json.loads(onnx_path.with_suffix(".onnx.json").read_text())
+    info = json.loads(onnx_path.with_suffix(".onnx.json").read_text())
     cfg = compose_config([f"data={a.data}", "clearml.enabled=false"])
 
     # 2. the tiles
     ds = TileDataset(Path(a.root), cfg.data.splits[a.split], cfg, limit=a.tiles, seed=a.seed)
     thresholds = thresholds_from(a.start, a.stop, a.step)
-    print(f"{onnx_path.name}: {sidecar['architecture']}, sidecar threshold {sidecar['threshold']}; "
+    print(f"{onnx_path.name}: {info['architecture']}, info-file threshold {info['threshold']}; "
           f"{len(ds)} {a.split} tiles, {len(thresholds)} thresholds {thresholds[0]}..{thresholds[-1]}", flush=True)
 
     # 3. the model, once per tile
@@ -117,7 +117,7 @@ def main():
     counts = run_tiles(session, ds, thresholds)
 
     # 4. the table
-    best = print_table(thresholds, scores(counts), sidecar["threshold"])
+    best = print_table(thresholds, scores(counts), info["threshold"])
     if best in (0, len(thresholds) - 1) and len(thresholds) > 1:
         side = "lowest" if best == 0 else "highest"
         print(f"\nWARNING: the best threshold is the {side} one tried ({thresholds[best]}): widen --start / --stop.")

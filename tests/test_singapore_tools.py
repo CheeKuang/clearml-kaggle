@@ -110,7 +110,7 @@ def test_the_wrong_crops_folder_is_caught(tmp_path):
                               score_singapore.load_server_code(score_singapore.DEFAULT_SERVER))
 
 
-def test_a_model_without_a_sidecar_threshold_is_refused(tmp_path):
+def test_a_model_without_an_info_file_threshold_is_refused(tmp_path):
     models = tmp_path / "m"
     models.mkdir()
     brightness_model(models / "road.onnx")

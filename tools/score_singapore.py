@@ -6,7 +6,7 @@
 What it does, per 2 km crop that has labelled tiles (so the model sees what production sees, not a lone tile):
   1. the crop (RGBA) goes through the server's flow: alpha -> visible area, RGB -> BGR, then the server's own
      libs/slice_inference.slice_and_infer (1280 slices, black padding at the edges, stitching) and its own
-     libs/postprocess_semantic, with the threshold from each model's sidecar <class>.onnx.json;
+     libs/postprocess_semantic, with the threshold from each model's info file <class>.onnx.json;
   2. the labelled 640 px tiles are cut back out of the stitched masks at their (row, col);
   3. only pixels inside the drawn area (alpha > 0) count.
 IoU = summed intersection / summed union over ALL tiles (never a mean of per-tile IoU); precision, recall and F1 the same way.
@@ -52,7 +52,7 @@ def load_server_code(server_dir: Path):
 
 
 class Model:
-    """One ONNX file loaded the way the server loads it (session options of server.py ONNXModel) with its sidecar threshold."""
+    """One ONNX file loaded the way the server loads it (session options of server.py ONNXModel) with its info-file threshold."""
 
     def __init__(self, path: Path):
         options = ort.SessionOptions()
@@ -62,10 +62,10 @@ class Model:
         self.session = ort.InferenceSession(str(path), sess_options=options, providers=["CPUExecutionProvider"])
         self.input = self.session.get_inputs()[0].name
         self.outputs = [o.name for o in self.session.get_outputs()]
-        sidecar = Path(str(path) + ".json")
-        self.threshold = json.loads(sidecar.read_text()).get("threshold") if sidecar.exists() else None
+        info_path = Path(str(path) + ".json")
+        self.threshold = json.loads(info_path.read_text()).get("threshold") if info_path.exists() else None
         if self.threshold is None:
-            raise SystemExit(f"{sidecar} is missing or has no threshold: the server would refuse this model")
+            raise SystemExit(f"{info_path} is missing or has no threshold: the server would refuse this model")
         self.lock = threading.Lock()
 
     def predict(self, tensor):

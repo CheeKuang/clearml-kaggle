@@ -1,6 +1,6 @@
 """Has production changed? Run this by hand on the newest Chisel crops, about once a month. It needs NO labels.
 
-  .venv/bin/python tools/watch_production.py --new <folder of new RGBA crops> --models <folder with <class>.onnx + sidecars> \\
+  .venv/bin/python tools/watch_production.py --new <folder of new RGBA crops> --models <folder with <class>.onnx + info files> \\
       [--known data/singapore_raw] [--train data/oem_416] [--previous watch_last.json] [--out watch_now.json]
 
 Two kinds of signal, and numbers only (no pass / fail: you read them against the previous report):
@@ -9,7 +9,7 @@ Two kinds of signal, and numbers only (no pass / fail: you read them against the
      The known-vs-train score is printed beside them as the reference, and the colour numbers that differ most are named.
   2. Is the model unsure?  Each crop goes through the Chisel server's own slicer (as tools/score_singapore.py does), and per
      class this reports the share of the drawn area that is predicted, and the share that is UNCERTAIN: marked at a
-     threshold `band` below the sidecar threshold, but not at `band` above it. A jump in the uncertain share, or a class
+     threshold `band` below the info-file threshold, but not at `band` above it. A jump in the uncertain share, or a class
      whose predicted area halves, shows the model struggling on imagery nobody has labelled yet.
 With --previous, every number is also shown as a change from the last report. Save each run with --out, so the next one has one.
 
@@ -19,7 +19,7 @@ new version (tools/singapore_export.py --version v2), and score the deployed and
 
 Words used below:
   shift score   0 = the two sets of images are mixed as much as chance, 1 = fully separated (read it against the reference)
-  band          how far below / above the sidecar threshold the uncertain pixels are looked for (--band, default 0.2)
+  band          how far below / above the info-file threshold the uncertain pixels are looked for (--band, default 0.2)
   drawn area    the pixels of a crop with alpha > 0 (the circle Chisel actually draws)
 """
 from __future__ import annotations
@@ -113,7 +113,7 @@ def main():
     ap.add_argument("--new", required=True, type=Path, help="folder of the newest Chisel crops (RGBA PNG)")
     ap.add_argument("--known", type=Path, default=Path("data/singapore_raw"), help="the production crops we already know")
     ap.add_argument("--train", type=Path, default=Path("data/oem_416"), help="the training data (train/images); 'none' to skip")
-    ap.add_argument("--models", type=Path, default=None, help="folder with <class>.onnx + sidecars; omit to skip the model signals")
+    ap.add_argument("--models", type=Path, default=None, help="folder with <class>.onnx + info files; omit to skip the model signals")
     ap.add_argument("--band", type=float, default=0.2)
     ap.add_argument("--server", type=Path, default=score_singapore.DEFAULT_SERVER)
     ap.add_argument("--previous", type=Path, default=None, help="the --out of the last run")

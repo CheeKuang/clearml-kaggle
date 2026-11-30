@@ -40,12 +40,12 @@ from serving.postprocess_semantic import postprocess_semantic_masks
 
 from ..common.envinfo import cgroup_limits, peak_rss_gib
 
-DEFAULT_THRESHOLD = 0.5                      # when a model has no sidecar threshold
+DEFAULT_THRESHOLD = 0.5                      # when a model has no info-file threshold
 GATE_FAILED_EXIT_CODE = 2
 
 
 class Model:
-    """One ONNX file loaded the way the Chisel server loads it (server.py, ONNXModel), with its sidecar threshold.
+    """One ONNX file loaded the way the Chisel server loads it (server.py, ONNXModel), with its info-file threshold.
     `seconds` collects how long each run took."""
 
     def __init__(self, path: Path, intra: int):
@@ -57,8 +57,8 @@ class Model:
         self.session = ort.InferenceSession(str(path), sess_options=options, providers=["CPUExecutionProvider"])
         self.input = self.session.get_inputs()[0].name
         self.outputs = [x.name for x in self.session.get_outputs()]
-        sidecar = path.with_suffix(".onnx.json")
-        threshold = json.loads(sidecar.read_text()).get("threshold") if sidecar.exists() else None
+        info_path = path.with_suffix(".onnx.json")
+        threshold = json.loads(info_path.read_text()).get("threshold") if info_path.exists() else None
         self.threshold = threshold or DEFAULT_THRESHOLD
         self.lock, self.seconds = threading.Lock(), []
 
