@@ -10,3 +10,6 @@ clearml.conf
 .env
 weights/
 offline/wheelhouse/
+
+# wheels for on-prem (tools/download_blocked_wheels.sh)
+blocked_wheels/
