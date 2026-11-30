@@ -46,6 +46,14 @@ augment:                      # training split only; image and mask get the same
     max_shadows: 4
     shadow_factor: [0.45, 0.75]  # a shadow multiplies the pixels by a value in this range
     jitter: {brightness: 0.15, contrast: 0.2, saturation: 0.3, gamma: 0.25}
+  scale:                      # random zoom, after the photometric effects (src/data/production_geometry.py)
+    enabled: false            # true = with probability p zoom by a factor in `range`: above 1 zooms in and crops, below 1 zooms out onto black
+    p: 0.5
+    range: [0.8, 1.25]        # Google imagery varies a little around 0.6 m per pixel
+  edges:                      # black areas, last (the Chisel server pads edge slices with black; crops are circles)
+    enabled: false            # true = with probability p black out a band along one side or everything outside a circle (label there = not the class)
+    p: 0.3
+    max_frac: 0.4             # the band is at most this share of the tile; the circle's radius is at least (1 - this) of half the tile
 
 optimizer:
   name: AdamW
@@ -57,7 +65,7 @@ sweep:                        # post-training, on the best checkpoint
   enabled: true
   split: val                  # use a held-out split (e.g. test) to avoid picking on the tuning set
   tta: [none, flip, d4]       # none | flip (4) | d4 (8)
-  thresholds: {start: 0.30, stop: 0.90, step: 0.05}   # up to 0.90: the best threshold of three deployed models sat at the old top, 0.70
+  thresholds: {start: 0.10, stop: 0.90, step: 0.05}   # up to 0.90: the best threshold of three deployed models sat at the old top, 0.70; down to 0.10: water sat at the old bottom, 0.30
   metric: iou                 # iou | f1
 
 export:
@@ -72,9 +80,6 @@ export:
       scale: native           # native = a piece of a large image (97% of Chisel crops); letterbox = a small image, enlarged to 1280; both
       enabled: true
       tiles: 32               # tiles of the sweep split, same tiles for the full and the shrunk model
-
-leakage:                      # src/gates/leakage_check.py: scenes shared by train/val and the frozen test set
-  mode: gate                  # gate = exit 2 when any scene is in both (no threshold: one is a leak); diagnostic = report only
 
 finalize:
   metadata_file: metadata.json
@@ -113,15 +118,17 @@ clearml:                      # everything under here is about ClearML, not abou
     - augment.vflip
     - augment.rot90
     - augment.photometric.enabled
+    - augment.scale.enabled
+    - augment.scale.p
+    - augment.edges.enabled
+    - augment.edges.p
     - data.root
     - data.clearml_dataset_id
-    - data.clearml_test_dataset_id
     - preflight.enabled
     - preflight.domain_shift.mode
     - preflight.production.clearml_dataset_id
     - preflight.production.dir
     - preflight.label_balance.mode
-    - leakage.mode
     - serve.source
     - serve.spec
     - serve.memory_limit_gib

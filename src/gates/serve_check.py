@@ -126,7 +126,10 @@ def evaluate(res: dict, cpu_limit: float, memory_limit_gib: float, max_request_s
     if max_request_s is not None and res["request_p95_s"] > max_request_s:
         violations.append(f"request p95 {res['request_p95_s']:.2f}s > {max_request_s}s "
                           f"for {res['tiles_per_request']} tile(s)")
-    return {**res, "passed": not violations, "violations": violations, "warnings": warnings}
+    # a pass without enforced limits (a Mac, a Kaggle notebook) is a rough guide, not the verdict: say so in the result
+    limits_enforced = res["cgroup_cpus"] is not None and res["cgroup_mem_gib"] is not None
+    return {**res, "passed": not violations, "limits_enforced": limits_enforced, "violations": violations,
+            "warnings": warnings}
 
 
 def main():

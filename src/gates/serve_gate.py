@@ -97,6 +97,7 @@ def main(cfg: DictConfig):
     for name, sec in res["per_model_mean_s"].items():
         reporter.scalar("serve/per_model_s", name, sec, 0)
     reporter.scalar("serve", "passed", float(res["passed"]), 0)
+    reporter.scalar("serve", "limits_enforced", float(res["limits_enforced"]), 0)
     (out_dir / "serve_gate.json").write_text(json.dumps(res, indent=2))
     if task:
         task.upload_artifact("serve_gate", artifact_object=res)

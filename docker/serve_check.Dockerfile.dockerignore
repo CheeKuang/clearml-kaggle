@@ -1,0 +1,9 @@
+# send only what serve_check.Dockerfile copies (the repo has gigabytes of data/)
+*
+!src/__init__.py
+!src/common/__init__.py
+!src/common/envinfo.py
+!src/gates/__init__.py
+!src/gates/serve_check.py
+!serving/__init__.py
+!serving/postprocess_semantic.py

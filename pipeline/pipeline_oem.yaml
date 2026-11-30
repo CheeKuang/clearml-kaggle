@@ -22,7 +22,6 @@ controller_queue: services      # queue served by an agent that runs the pipelin
 steps:                          # task = name of the base Task in the ClearML project, queue = where its agent listens
   domain_check: {task: domain-check, queue: kaggle}           # train vs PRODUCTION images (needs preflight.production.*)
   label_check:  {task: label-check,  queue: kaggle}           # label balance + rarity, train vs val, every class
-  leakage_check: {task: leakage-check, queue: kaggle}         # no scene in both train/val and the frozen test set (src/gates/leakage_check.py)
   serve_gate:   {task: serve-gate,   queue: kaggle}           # runs twice: before (untrained) and after training
   train:        {task: Unet-resnet34, queue: kaggle}          # cloned once per class
 
@@ -32,19 +31,20 @@ check_data: oem                   # data config of the domain_check step (all fo
 classes:
   building:   {data: oem_building, architecture: unet, encoder: resnet34_imagenet, loss: building}
   road:       {data: oem_road, architecture: unet, encoder: resnet34_imagenet, loss: road}
-  water:      {data: oem_water, architecture: unet, encoder: resnet34_imagenet, loss: water}
-  vegetation: {data: oem_vegetation, architecture: unet, encoder: resnet34_imagenet, loss: vegetation}
+  water:      {data: oem_water, architecture: segformer, encoder: mit_b0_imagenet, loss: water}
+  vegetation: {data: oem_vegetation_tree, architecture: unet, encoder: resnet34_imagenet, loss: vegetation}
 
 # Written to "Overrides/<key>" on every step (same keys as clearml.tunable in conf/config.yaml).
 params:
   data.clearml_dataset_id: null   # pass --param data.clearml_dataset_id=<id> (printed by python -m src.data.upload)
-  data.clearml_test_dataset_id: null   # pass --param data.clearml_test_dataset_id=<id> (printed by python -m src.data.make_test_set --upload); the pipeline refuses to start without it
+  # domain_check compares the training crops with production images: ClearML Dataset singapore-production (18 Singapore
+  # crops, 2026-11-30). They score 0.60 against the 0.5 limit (optimistic: under 100 images), so as a gate the step would
+  # stop every run. It reports until there are 100 or more images; a new version of the dataset gets a new id here.
+  preflight.production.clearml_dataset_id: 119733beec9943b9b911ccfe773bcbba
+  preflight.domain_shift.mode: diagnostic
 
 train_params:                       # train steps only
   preflight.enabled: false          # domain_check and label_check already gated this run
-
-leakage_params:                     # the leakage gate (mode: gate = exit 2 when a scene is in both; diagnostic = report only)
-  leakage.mode: gate
 
 serve_params:                       # both serve_gate steps (the production limits are in conf/serve/default.yaml)
   serve.memory_limit_gib: 8

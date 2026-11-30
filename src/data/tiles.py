@@ -87,18 +87,27 @@ def flip_rotate(a) -> Callable:
 
 
 def train_transform(a) -> Callable:
-    """flip_rotate, then (if `augment.photometric.enabled`) the production-look effects on the image only: haze,
-    mosaic patches, shadows, colour, blur, noise (src/data/production_look.py)."""
-    geometric = flip_rotate(a)
+    """flip_rotate, then (each only if its `enabled` is true) the production-look effects on the image (haze, mosaic
+    patches, shadows, colour, blur, noise: src/data/production_look.py), a random rescale and black edges
+    (src/data/production_geometry.py). The black comes last: the server pads AFTER the image exists."""
+    steps = [flip_rotate(a)]
     photometric = a.get("photometric")
-    if not (photometric and photometric.get("enabled")):
-        return geometric
-    from src.data.production_look import production_look
+    if photometric and photometric.get("enabled"):
+        from src.data.production_look import production_look
 
-    look = production_look(photometric)
+        steps.append(production_look(photometric))
+    from src.data.production_geometry import blank_edges, rescale
+
+    for name, make in (("scale", rescale), ("edges", blank_edges)):
+        if a.get(name) and a.get(name).get("enabled"):
+            steps.append(make(a.get(name)))
+    if len(steps) == 1:
+        return steps[0]
 
     def apply(image, mask):
-        return look(*geometric(image, mask))
+        for step in steps:
+            image, mask = step(image, mask)
+        return image, mask
     return apply
 
 

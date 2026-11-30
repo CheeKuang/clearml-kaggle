@@ -10,7 +10,8 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.gates.preflight import knn_interleaving, stats_features  # noqa: E402
-from src.gates.production_shift import ImageSet, opaque_windows, production_set, split_set  # noqa: E402
+from src.gates.production_shift import (ImageSet, feature_gaps, gap_in_words, largest_gaps,  # noqa: E402
+                                        opaque_windows, production_set, split_set, stats_feature_names)
 
 
 def _png(path: Path, rgb, alpha=255, size=(64, 64), noise=8, seed=0):
@@ -63,6 +64,21 @@ def test_image_set_matches_what_the_feature_function_needs():
     assert len(ds) == 4 and stats_features(ds).shape == (4, 12)         # 3 channels x (mean, std, p5, p95)
 
 
+def test_feature_gaps_name_the_number_that_differs_and_its_direction():
+    names = stats_feature_names()
+    assert names[:4] == ["mean_R", "mean_G", "mean_B", "std_R"] and len(names) == 12
+    rng = np.random.default_rng(0)
+    f_ref = rng.normal(0, 1, (200, 12))
+    f_other = rng.normal(0, 1, (200, 12))
+    f_other[:, names.index("std_B")] -= 2.0                         # production has much less contrast in blue
+    gaps = feature_gaps(f_ref, f_other)
+    assert largest_gaps(gaps, 1) == ["std_B"] and gaps["std_B"] < -1.0       # biggest, and negative
+    assert abs(gaps["mean_R"]) < 0.3                                          # an untouched number stays small
+    assert gap_in_words("std_B", gaps["std_B"]) == "less contrast in B"
+    assert gap_in_words("p5_B", 1.03) == "lighter darks in B"
+    assert feature_gaps(np.ones((4, 12)), np.ones((4, 12)))["mean_R"] == 0.0   # a constant column: no division by zero
+
+
 def test_gate_production_passes_for_similar_and_fails_for_different_images():
     from omegaconf import OmegaConf
 
@@ -90,6 +106,8 @@ def test_gate_production_passes_for_similar_and_fails_for_different_images():
                 "production": {"clearml_dataset_id": None, "dir": str(tmp / name), "tile": 32, "n": 60, "per_image": 4}}})
             out[name] = gate_production(cfg, None, Rep(), tmp, tmp)
         assert out["same"]["passed"] and not out["other"]["passed"]
+        assert set(out["other"]["gaps"]) == {"production", "val_baseline"}
+        assert out["other"]["gaps"]["production"]["mean_R"] > 1.0       # the red image is much redder than training
         cfg.preflight.domain_shift.mode = "gate"
         try:
             gate_production(cfg, None, Rep(), tmp, tmp)

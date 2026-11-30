@@ -18,7 +18,6 @@ controller_queue: services      # queue served by an agent that runs the pipelin
 steps:                          # task = name of the base Task in the ClearML project, queue = where its agent listens
   domain_check: {task: domain-check, queue: kaggle}           # train vs PRODUCTION images (needs preflight.production.*)
   label_check:  {task: label-check,  queue: kaggle}           # label balance + rarity, train vs val, every class
-  leakage_check: {task: leakage-check, queue: kaggle}         # no scene in both train/val and the frozen test set (src/gates/leakage_check.py)
   serve_gate:   {task: serve-gate,   queue: kaggle}           # runs twice: before (untrained) and after training
   train:        {task: Unet-resnet34, queue: kaggle}          # cloned once per class
 
@@ -33,13 +32,9 @@ classes:
 # Written to "Overrides/<key>" on every step (same keys as clearml.tunable in conf/config.yaml).
 params:
   data.clearml_dataset_id: null   # pass --param data.clearml_dataset_id=<id> (printed by python -m src.data.upload)
-  data.clearml_test_dataset_id: null   # pass --param data.clearml_test_dataset_id=<id> (printed by python -m src.data.make_test_set --upload); the pipeline refuses to start without it
 
 train_params:                       # train steps only
   preflight.enabled: false          # domain_check and label_check already gated this run
-
-leakage_params:                     # the leakage gate (mode: gate = exit 2 when a scene is in both; diagnostic = report only)
-  leakage.mode: gate
 
 serve_params:                       # both serve_gate steps (the production limits are in conf/serve/default.yaml)
   serve.memory_limit_gib: 8

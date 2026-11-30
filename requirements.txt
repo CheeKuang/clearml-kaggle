@@ -14,6 +14,6 @@ numpy
 pillow
 onnx<1.19          # >= 1.19 needs protobuf 6, which clashes with Kaggle's system protobuf 5
 protobuf>=5.29,<6
-onnxruntime
+onnxruntime==1.28.0   # the version the Chisel server and docker/serve_check.Dockerfile run (poetry.lock), so scores come from the production runtime
 opencv-python-headless==4.13.0.92   # same as the Chisel server lock file; 4.14.0 segfaults on a tiny resize on macOS arm64
 onnx-graphsurgeon>=0.5     # src/shrink.py (int8 weight storage)

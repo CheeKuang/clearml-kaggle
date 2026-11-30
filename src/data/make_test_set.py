@@ -5,7 +5,7 @@
       --against e74887ff0d2e48879d8fb83a935f51c5 --dry-run
   # 2. write the folder (still nothing in ClearML), look at it
   python -m src.data.make_test_set ... --out data/test_frozen
-  # 3. create the ClearML Dataset (tags frozen, test), finalize it, print its id -> data.clearml_test_dataset_id
+  # 3. create the ClearML Dataset (tags frozen, test), finalize it, print its id
   python -m src.data.make_test_set ... --out data/test_frozen --upload
 
 Sources (use one or both):
@@ -31,7 +31,7 @@ definitions are read from conf/data/oem_<class>.yaml (vegetation = trees only, o
 One consequence: in OEM, id 0 "unlabeled" ends up as 0 (not the class) in every mask; its pixel count per scene is in the manifest.
 
 --against is what train/val are made of: a ClearML Dataset id or a local folder. The script refuses (exit code 2) when a
-scene of the test set is in it. src/gates/leakage_check.py repeats that check inside the pipeline.
+scene of the test set is in it.
 
 What run() does, in order:
   1. Check the sources and the flags (a source is required; --against or --from-oem416, not both).
@@ -272,7 +272,7 @@ def _upload(out_dir: Path, name: str, project: str) -> str:
     ds.add_files(path=str(out_dir))
     ds.upload()
     ds.finalize()                            # read-only from now on
-    print(f"test dataset id: {ds.id}\n  -> --param data.clearml_test_dataset_id={ds.id}", flush=True)
+    print(f"test dataset id: {ds.id}", flush=True)
     return ds.id
 
 
@@ -324,31 +324,31 @@ def run(oem_src: str | None, singapore_dir: str | None, against: str | None, out
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--oem-src", help="source A: the OpenEarthMap folder (<region>/images/*.tif, <region>/labels/*.tif)")
-    ap.add_argument("--regions", default=",".join(DEFAULT_REGIONS),
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--oem-src", help="source A: the OpenEarthMap folder (<region>/images/*.tif, <region>/labels/*.tif)")
+    parser.add_argument("--regions", default=",".join(DEFAULT_REGIONS),
                     help="OEM regions to take (default: the 5 prepare_oem skipped)")
-    ap.add_argument("--singapore-dir", help="source B: folder with images/, masks/<class>/ and tiles.csv")
-    ap.add_argument("--against",
+    parser.add_argument("--singapore-dir", help="source B: folder with images/, masks/<class>/ and tiles.csv")
+    parser.add_argument("--against",
                     help="what train/val are made of: a ClearML Dataset id or a local folder (not with --from-oem416)")
-    ap.add_argument("--from-oem416",
+    parser.add_argument("--from-oem416",
                     help="source C: pick whole regions AT RANDOM from a prepared oem_416 folder (no OEM download needed)")
-    ap.add_argument("--pool", choices=["val", "train"], default="val",
+    parser.add_argument("--pool", choices=["val", "train"], default="val",
                     help="--from-oem416: take regions from val (default: no model trained on them) or train")
-    ap.add_argument("--n-regions", type=int, default=4, help="--from-oem416: how many whole regions")
-    ap.add_argument("--seed", type=int, default=42, help="--from-oem416: the random choice is reproducible with the same seed")
-    ap.add_argument("--out", default="data/test_frozen")
-    ap.add_argument("--gsd", type=float, default=0.6,
+    parser.add_argument("--n-regions", type=int, default=4, help="--from-oem416: how many whole regions")
+    parser.add_argument("--seed", type=int, default=42, help="--from-oem416: the random choice is reproducible with the same seed")
+    parser.add_argument("--out", default="data/test_frozen")
+    parser.add_argument("--gsd", type=float, default=0.6,
                     help="metres per pixel of source A after resampling (production: 0.55-0.6)")
-    ap.add_argument("--name", default="oem-sgp-test-frozen")
-    ap.add_argument("--project", default="chisel-segmentation")
-    ap.add_argument("--dry-run", action="store_true", help="read and check everything, write and create nothing")
-    ap.add_argument("--upload", action="store_true", help="create + finalize the ClearML Dataset (tags frozen, test)")
-    a = ap.parse_args()
-    if a.dry_run and a.upload:
+    parser.add_argument("--name", default="oem-sgp-test-frozen")
+    parser.add_argument("--project", default="chisel-segmentation")
+    parser.add_argument("--dry-run", action="store_true", help="read and check everything, write and create nothing")
+    parser.add_argument("--upload", action="store_true", help="create + finalize the ClearML Dataset (tags frozen, test)")
+    args = parser.parse_args()
+    if args.dry_run and args.upload:
         raise SystemExit("--dry-run and --upload cannot be combined")
-    run(a.oem_src, a.singapore_dir, a.against, a.out, [r for r in a.regions.split(",") if r], a.gsd, a.dry_run,
-        a.upload, a.name, a.project, a.from_oem416, a.pool, a.n_regions, a.seed)
+    run(args.oem_src, args.singapore_dir, args.against, args.out, [r for r in args.regions.split(",") if r], args.gsd, args.dry_run,
+        args.upload, args.name, args.project, args.from_oem416, args.pool, args.n_regions, args.seed)
 
 
 if __name__ == "__main__":

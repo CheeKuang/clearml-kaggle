@@ -3,7 +3,7 @@
 Words used below:
   TTA        test-time augmentation: run the model on flipped / rotated copies, undo the flip on each output, average
   TTA set    which copies: none (1), flip (4), d4 (all 8 rotations and mirrors)
-  threshold  the probability above which a pixel counts as the class (sweep.thresholds: 0.30, 0.35 ... 0.90)
+  threshold  the probability above which a pixel counts as the class (sweep.thresholds: 0.10, 0.15 ... 0.90)
 The server runs no TTA, so the threshold it gets is the best one at TTA "none" (src/export_onnx.threshold_from_rows).
 """
 from __future__ import annotations

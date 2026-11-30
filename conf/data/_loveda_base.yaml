@@ -4,7 +4,6 @@
 # 5 barren, 6 forest, 7 agriculture.   Make them with: python -m src.data.prepare (default mode `labels`).
 root: ./data/loveda_multi
 clearml_dataset_id: null  # if set, root is replaced by Dataset.get(...).get_local_copy()
-clearml_test_dataset_id: null  # the frozen test set (ClearML Dataset, src/data/make_test_set.py): only the leakage gate and the evaluation read it
 in_channels: 3
 divide_by: 255.0          # same input scaling as the Chisel server (RGB / 255, no mean/std)
 mean: null

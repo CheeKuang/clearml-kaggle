@@ -11,14 +11,14 @@ from pathlib import Path
 import segmentation_models_pytorch as smp
 import torch
 
-ap = argparse.ArgumentParser() # create an argument parser for command-line options
-ap.add_argument("--encoder", default="resnet34")
-ap.add_argument("--weights", default="imagenet")
-ap.add_argument("--out", default=None)
-a = ap.parse_args()
+parser = argparse.ArgumentParser() # create an argument parser for command-line options
+parser.add_argument("--encoder", default="resnet34")
+parser.add_argument("--weights", default="imagenet")
+parser.add_argument("--out", default=None)
+args = parser.parse_args()
 
-out = Path(a.out or f"weights/{a.encoder}_{a.weights}.pth")
+out = Path(args.out or f"weights/{args.encoder}_{args.weights}.pth")
 out.parent.mkdir(parents=True, exist_ok=True)
-encoder = smp.encoders.get_encoder(a.encoder, weights=a.weights)    # any architecture: Unet cannot take every encoder
+encoder = smp.encoders.get_encoder(args.encoder, weights=args.weights)    # any architecture: Unet cannot take every encoder
 torch.save(encoder.state_dict(), out)
 print(f"saved {out} ({out.stat().st_size / 1e6:.0f} MB)")
