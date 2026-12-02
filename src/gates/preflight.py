@@ -41,13 +41,16 @@ class PreflightFailed(RuntimeError):
 def knn_interleaving(fa: np.ndarray, fb: np.ndarray, k: int) -> dict:
     """How often a sample's k nearest neighbours come from the OTHER split, vs. what a perfect mix would give.
     shift_score: 0 = interleaved, 1 = fully separated."""
+    # np.vstack glues the two piles into one array; StandardScaler gives every feature zero mean and unit variance
     features = StandardScaler().fit_transform(np.vstack([fa, fb]))
     split = np.r_[np.zeros(len(fa), int), np.ones(len(fb), int)]          # 0 = reference, 1 = candidate
-    k = min(k, len(features) - 1)
+    k = min(k, len(features) - 1)                                          # k cannot exceed the other samples available
     neighbours = NearestNeighbors(n_neighbors=k + 1).fit(features).kneighbors(features, return_distance=False)
     neighbours = neighbours[:, 1:]                                         # drop the sample itself
     other = (split[neighbours] != split[:, None]).mean(1)                  # share of neighbours from the other split
-    expected = np.where(split == 0, len(fb), len(fa)) / (len(features) - 1)   # that share if the splits were mixed
+    # that share if the splits were mixed: np.where picks, per sample, the size of the OTHER split
+    # (len(fb) for a reference sample, len(fa) for a candidate one)
+    expected = np.where(split == 0, len(fb), len(fa)) / (len(features) - 1)
 
     def shift(rows) -> float:
         return float(np.clip(1 - other[rows].mean() / expected[rows].mean(), 0, 1))
