@@ -13,6 +13,7 @@ import hydra
 from hydra.core.hydra_config import HydraConfig
 from omegaconf import DictConfig
 
+from ..common import offline
 from ..common.clearml_utils import Reporter, init_clearml
 from ..data.tiles import resolve_root
 from .production_shift import gate_production
@@ -21,6 +22,7 @@ from .production_shift import gate_production
 @hydra.main(config_path="../../conf", config_name="config", version_base="1.3")
 def main(cfg: DictConfig):
     cfg.clearml.task_name = "domain-check"                      # stable name: the pipeline finds the base task by it
+    cfg = offline.apply(cfg)                                    # CHISEL_OFFLINE: local weights (feature=encoder), no ClearML
     task, cfg = init_clearml(cfg)
     gate_production(cfg, task, Reporter(task), resolve_root(cfg), Path(HydraConfig.get().runtime.output_dir))
 

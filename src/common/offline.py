@@ -4,14 +4,18 @@ Set once on the offline machine:
   CHISEL_OFFLINE=1         no ClearML at all (nothing is recorded outside the Hydra output dir)
   CHISEL_OFFLINE=record    ClearML offline mode: the run is recorded to a local zip; on a networked machine
                            `python -m tools.import_offline <zip>` turns it into a normal Task
+  CHISEL_OFFLINE=airgap    a ClearML server and agent INSIDE the closed network, no internet: ClearML stays as
+                           configured (Tasks, pipelines, agent queues all work); only the weights and datasets that
+                           would be downloaded from the internet come from local files
   CHISEL_DATA=/data        where datasets live: <CHISEL_DATA>/<clearml_dataset_id>/ (a copy of the ClearML
                            Dataset) or <CHISEL_DATA>/<folder name of data.root>/
   CHISEL_WEIGHTS=./weights encoder files made online by `python -m src.export_weights` (default ./weights)
 
 What changes in offline mode (every change is printed):
-  * clearml.enabled -> false (or offline recording), execute_remotely -> false
+  * clearml.enabled -> false (or offline recording), execute_remotely -> false       (not in airgap)
   * pretrain.source smp (downloads at model build) -> local, from <CHISEL_WEIGHTS>/<encoder>_<weights>.pth
-  * data.clearml_dataset_id / preflight.production.clearml_dataset_id -> the local copy (see local_dataset)
+  * data.clearml_dataset_id / preflight.production.clearml_dataset_id -> the local copy (see local_dataset);
+    airgap: the local copy when <CHISEL_DATA> has it, else the Dataset from the (internal) ClearML server
 
 Separately, provenance.json (written next to the run's config.yaml, artifact `run_config`) records the commit,
 package versions and data sha256 of a run; check_provenance() compares a new run against it, online or offline.
@@ -31,11 +35,11 @@ TRACKED_PACKAGES = ["torch", "segmentation-models-pytorch", "timm", "lightning",
 
 
 def mode() -> str | None:
-    """None (online), "off" (CHISEL_OFFLINE=1) or "record" (CHISEL_OFFLINE=record)."""
+    """None (online), "off" (CHISEL_OFFLINE=1), "record" (CHISEL_OFFLINE=record) or "airgap" (CHISEL_OFFLINE=airgap)."""
     v = os.environ.get("CHISEL_OFFLINE", "").strip().lower()
     if v in ("", "0", "false", "no"):
         return None
-    return "record" if v == "record" else "off"
+    return v if v in ("record", "airgap") else "off"
 
 
 def weights_dir() -> Path:
@@ -48,6 +52,12 @@ def apply(cfg: DictConfig) -> DictConfig:
     if not m:
         return cfg
     changes = []
+    if m == "airgap":                          # the ClearML server is reachable: leave every clearml.* key alone
+        with open_dict(cfg):
+            changes += _local_weights(cfg)
+        print(f"[offline] CHISEL_OFFLINE=airgap (internal ClearML server); config changes: {changes or 'none'}",
+              flush=True)
+        return cfg
     with open_dict(cfg):
         want = m == "record"                   # record: ClearML on, but writing to a local zip
         if bool(cfg.clearml.enabled) != want:
@@ -84,15 +94,36 @@ def _local_weights(cfg: DictConfig) -> list[str]:
     return ["model.encoder_weights=null", "pretrain.source=local", f"pretrain.path={path}"]
 
 
+def _data_candidates(ds_id: str | None, root: str | Path | None) -> list[Path]:
+    """<CHISEL_DATA>/<ds_id>, then <CHISEL_DATA>/<name of root> (only those CHISEL_DATA is set for)."""
+    base = os.environ.get("CHISEL_DATA")
+    out = []
+    if base and ds_id:
+        out.append(Path(base) / ds_id)
+    if base and root:
+        out.append(Path(base) / Path(root).name)
+    return out
+
+
+def dataset_folder(ds_id: str | None, root: str | Path | None = None) -> Path | None:
+    """The local dataset folder for this mode, or None = use the normal path (ClearML Dataset.get, or root).
+    off / record: local_dataset() (stops when there is none). airgap: the CHISEL_DATA copy when there is one,
+    else None (the internal ClearML server has the Dataset). Online: None."""
+    m = mode()
+    if m in ("off", "record"):
+        return local_dataset(ds_id, root)
+    if m == "airgap":
+        for c in _data_candidates(ds_id, root):
+            if c.is_dir():
+                print(f"[offline] dataset {ds_id or '(no id)'} -> {c}", flush=True)
+                return c
+    return None
+
+
 def local_dataset(ds_id: str | None, root: str | Path | None = None) -> Path:
     """Offline stand-in for ClearML Dataset.get(ds_id).get_local_copy(): the first folder that exists of
     <CHISEL_DATA>/<ds_id>, <CHISEL_DATA>/<name of root>, root."""
-    base = os.environ.get("CHISEL_DATA")
-    candidates = []
-    if base and ds_id:
-        candidates.append(Path(base) / ds_id)
-    if base and root:
-        candidates.append(Path(base) / Path(root).name)
+    candidates = _data_candidates(ds_id, root)
     if root:
         candidates.append(Path(root))
     for c in candidates:

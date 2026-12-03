@@ -72,6 +72,47 @@ def test_local_dataset_by_id_then_by_folder_name(monkeypatch, tmp_path):
         offline.local_dataset("zzz", "./nope")
 
 
+def test_airgap_keeps_clearml_and_uses_local_weights(monkeypatch, tmp_path):
+    """A ClearML server + agent inside the closed network: Tasks stay on, only downloads are replaced."""
+    torch.save(build_model(_cfg("model.encoder_weights=null")).encoder.state_dict(), tmp_path / "resnet34_imagenet.pth")
+    monkeypatch.setenv("CHISEL_OFFLINE", "airgap")
+    monkeypatch.setenv("CHISEL_WEIGHTS", str(tmp_path))
+    cfg = _cfg("clearml.execute_remotely=true")
+    offline.apply(cfg)
+    assert cfg.clearml.enabled is True and cfg.clearml.execute_remotely is True       # ClearML untouched
+    assert cfg.pretrain.source == "local" and cfg.pretrain.path == str(tmp_path / "resnet34_imagenet.pth")
+    offline.apply(cfg)                                    # applied again after an agent's recompose: no change
+    assert cfg.pretrain.source == "local" and cfg.model.encoder_weights is None
+    build_model(cfg)
+
+
+def test_airgap_dataset_local_copy_else_the_internal_server(monkeypatch, tmp_path):
+    monkeypatch.setenv("CHISEL_OFFLINE", "airgap")
+    monkeypatch.setenv("CHISEL_DATA", str(tmp_path))
+    assert offline.dataset_folder("abc123", "./data/oem_416") is None          # not here: Dataset.get on the server
+    (tmp_path / "oem_416").mkdir()
+    assert offline.dataset_folder("abc123", "./data/oem_416") == tmp_path / "oem_416"
+    monkeypatch.setenv("CHISEL_OFFLINE", "1")                                 # off: a missing copy stops the run
+    with pytest.raises(SystemExit):
+        offline.dataset_folder("zzz", "./nope")
+    monkeypatch.delenv("CHISEL_OFFLINE")
+    assert offline.dataset_folder("abc123", "./data/oem_416") is None          # online: never local
+
+
+def test_untrained_serve_model_downloads_nothing(monkeypatch, tmp_path):
+    """serve_gate_pre exports random-weight models: with no internet that must not try to fetch ImageNet weights
+    (export_onnx._frozen_config drops them; this keeps it that way)."""
+    import segmentation_models_pytorch as smp
+    from src import export_onnx
+
+    seen = {}
+    real = smp.create_model
+    monkeypatch.setattr(smp, "create_model", lambda **kw: seen.setdefault("w", kw.get("encoder_weights")) or real(**kw))
+    monkeypatch.setattr(export_onnx, "export_model", lambda model, *a, **k: {})
+    export_onnx.export_untrained("road", "unet", "resnet34_imagenet", tmp_path / "road.onnx")
+    assert seen["w"] is None
+
+
 def _prov(commit="a" * 40, sha="s1", torch_v="2.5.1"):
     return {"task_id": "t1", "commit": commit, "uncommitted_changes": False, "packages": {"torch": torch_v},
             "data_sha256": {"train": sha, "val": "v"}, "data_tiles": {"train": 10, "val": 2}}

@@ -27,6 +27,7 @@ import torch  # noqa: F401
 from hydra.core.hydra_config import HydraConfig
 from omegaconf import DictConfig
 
+from ..common import offline
 from ..common.clearml_utils import Reporter, fail_gate, init_clearml
 from ..export_onnx import export_untrained
 from . import serve_runner
@@ -70,6 +71,7 @@ def main(cfg: DictConfig):
     cfg.clearml.task_name = "serve-gate"                        # stable name: the pipeline finds the base task by it
     faulthandler.dump_traceback_later(300, repeat=True)         # a stall prints its stack into the Task console
     out_dir = Path(HydraConfig.get().runtime.output_dir)
+    cfg = offline.apply(cfg)                                    # CHISEL_OFFLINE: no ClearML (off) / kept (airgap)
     task, cfg = init_clearml(cfg)
     reporter, s = Reporter(task), cfg.serve
 

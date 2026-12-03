@@ -37,12 +37,12 @@ def resolve_root(cfg) -> Path:
     """The folder that holds <split>/images and <split>/masks.
 
     data.clearml_dataset_id set: a cached download of that ClearML Dataset (~2.25 GiB, ~20 s on Kaggle).
-    With CHISEL_OFFLINE set: a local copy instead (src/common/offline.py: <CHISEL_DATA>/<id>/).
-    Otherwise: data.root as it is."""
+    With CHISEL_OFFLINE set: a local copy instead (src/common/offline.py: <CHISEL_DATA>/<id>/; with airgap only
+    when it exists, else the internal server's Dataset). Otherwise: data.root as it is."""
     from ..common import offline
 
-    if offline.mode():
-        return offline.local_dataset(cfg.data.get("clearml_dataset_id"), cfg.data.get("root"))
+    if local := offline.dataset_folder(cfg.data.get("clearml_dataset_id"), cfg.data.get("root")):
+        return local
     if dataset_id := cfg.data.get("clearml_dataset_id"):
         from clearml import Dataset as ClearMLDataset
 

@@ -261,8 +261,9 @@ def production_folder(pc) -> Path:
     With CHISEL_OFFLINE set: a local copy of the Dataset (src/common/offline.py)."""
     from ..common import offline
 
-    if offline.mode() and (pc.get("clearml_dataset_id") or pc.get("dir")):
-        return offline.local_dataset(pc.get("clearml_dataset_id"), pc.get("dir"))
+    if (pc.get("clearml_dataset_id") or pc.get("dir")) and \
+            (local := offline.dataset_folder(pc.get("clearml_dataset_id"), pc.get("dir"))):
+        return local
     if dataset_id := pc.get("clearml_dataset_id"):
         from clearml import Dataset as ClearMLDataset
 

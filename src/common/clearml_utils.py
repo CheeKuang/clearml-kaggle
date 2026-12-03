@@ -226,6 +226,9 @@ def init_clearml(cfg: DictConfig) -> tuple[Any | None, DictConfig]:
     _declare_packages()
     task = _start_task(c)
     cfg = _apply_remote_overrides(task, cfg, hc)
+    # the recompose above builds a fresh config from the YAML (e.g. a pipeline step's encoder=mit_b0_imagenet is back
+    # to pretrain.source=smp = a download), so CHISEL_OFFLINE is applied again; a second apply changes nothing else
+    cfg = offline.apply(cfg)
     _record_final_config(task, cfg)
 
     # Step 6: send this run to an agent queue instead of running it here (an agent runs an existing clone)
