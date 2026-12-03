@@ -40,6 +40,21 @@ def test_offline_switches_clearml_and_uses_local_weights(monkeypatch, tmp_path, 
     build_model(cfg)                    # loads the file strictly, downloads nothing
 
 
+@pytest.mark.parametrize("arch, encoder", [("unet", "resnet34_imagenet"), ("segformer", "mit_b0_imagenet")])
+def test_offline_local_weights_load_into_every_encoder_family(monkeypatch, tmp_path, arch, encoder):
+    """SegFormer's encoder (smp MixVisionTransformerEncoder) has its own load_state_dict without `strict`: the
+    offline path crashed with a TypeError for every mit_b* encoder (found on the Ubuntu 20.04 offline test)."""
+    extra = [f"architecture={arch}", f"encoder={encoder}"]
+    trained = build_model(_cfg(*extra, "model.encoder_weights=null")).encoder.state_dict()
+    torch.save(trained, tmp_path / f"{encoder}.pth")
+    monkeypatch.setenv("CHISEL_OFFLINE", "1")
+    monkeypatch.setenv("CHISEL_WEIGHTS", str(tmp_path))
+    cfg = _cfg(*extra)
+    offline.apply(cfg)
+    loaded = build_model(cfg).encoder.state_dict()
+    assert all(torch.equal(loaded[k], v) for k, v in trained.items())   # the file's weights, not a fresh init
+
+
 def test_offline_without_the_weight_file_says_how_to_make_it(monkeypatch, tmp_path):
     monkeypatch.setenv("CHISEL_OFFLINE", "1")
     monkeypatch.setenv("CHISEL_WEIGHTS", str(tmp_path))

@@ -34,10 +34,12 @@ def _torchgeo_state(pre: DictConfig, in_channels: int) -> dict:
 
 def _load_encoder(encoder: nn.Module, state: dict, label: str) -> None:
     """Load `state` and fail on missing keys. smp's encoders override load_state_dict and return None, so the keys
-    are compared here."""
+    are compared here. nn.Module's own load_state_dict, not the encoder's: smp's MixVisionTransformerEncoder
+    (mit_b*, SegFormer) override takes no `strict` argument (TypeError), and the keys its override and ResNet's drop
+    (head.*, fc.*) are only `unexpected`, which strict=False ignores."""
     missing = sorted(set(encoder.state_dict()) - set(state))
     unexpected = sorted(set(state) - set(encoder.state_dict()))
-    encoder.load_state_dict(state, strict=False)
+    nn.Module.load_state_dict(encoder, state, strict=False)
     print(f"[factory] {label}: missing={len(missing)} unexpected={len(unexpected)}")
     if missing:
         raise RuntimeError(f"Encoder keys not matched by {label}: {missing[:5]}")
