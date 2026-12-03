@@ -482,7 +482,7 @@ task_name: road-run
 
 choices: {'arch': 'conv', 'loss': 'default', 'data': 'road'}
 overrides: []
-output dir: /Users/khoocheekuang/Desktop/chisel_pipeline_new/outputs/2026-11-23/22-42-24
+output dir: /Users/khoocheekuang/Desktop/chisel_new/chisel_training_pipeline/outputs/2026-11-23/22-42-24
 ```
 
 **How to read it:**
@@ -517,7 +517,7 @@ overrides.yaml
 ```
 choices: {'arch': 'conv', 'loss': 'default', 'data': 'road'}
 overrides: ['train.epochs=5']
-output dir: /Users/khoocheekuang/Desktop/chisel_pipeline_new/outputs/2026-11-23/22-42-24
+output dir: /Users/khoocheekuang/Desktop/chisel_new/chisel_training_pipeline/outputs/2026-11-23/22-42-24
 ```
 
 and in that folder: `.hydra/overrides.yaml` is `- train.epochs=5`, and `.hydra/config.yaml` line 21 is `epochs: 5`.
@@ -706,7 +706,7 @@ Available options in 'data':
 	road
 Config search path:
 	provider=hydra, path=pkg://hydra.conf
-	provider=main, path=file:///Users/khoocheekuang/Desktop/chisel_pipeline_new/docs/learn_hydra/conf
+	provider=main, path=file:///Users/khoocheekuang/Desktop/chisel_new/chisel_training_pipeline/docs/learn_hydra/conf
 	provider=schema, path=structured://
 ```
 

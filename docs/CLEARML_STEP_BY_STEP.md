@@ -769,16 +769,16 @@ Executing task id [8538b99502954137947e7a34aa70451b]:
 repository =
 entry_point = lesson_6_job.py
 ...
-Python interpreter /Users/khoocheekuang/Desktop/chisel_pipeline_new/.venv/bin/python is set from environment var
+Python interpreter /Users/khoocheekuang/Desktop/chisel_new/chisel_training_pipeline/.venv/bin/python is set from environment var
 ...
 Successfully installed pip-25.3
-Requirement already satisfied: clearml in /Users/khoocheekuang/Desktop/chisel_pipeline_new/.venv/lib/python3.12/site-packages ... (2.1.12)
+Requirement already satisfied: clearml in /Users/khoocheekuang/Desktop/chisel_new/chisel_training_pipeline/.venv/lib/python3.12/site-packages ... (2.1.12)
 ...
 Environment setup completed successfully
 Starting Task Execution:
 ...
 running locally? False
-python: /Users/khoocheekuang/Desktop/chisel_pipeline_new/.venv/bin/python
+python: /Users/khoocheekuang/Desktop/chisel_new/chisel_training_pipeline/.venv/bin/python
 epoch 0
 epoch 1
 ```

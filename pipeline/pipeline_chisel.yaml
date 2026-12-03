@@ -1,0 +1,33 @@
+# Per-class pipeline on the datasets made by chisel_dataset_prep (`python cli.py publish --upload`, see docs/DATA_CONTRACT.md).
+# One ClearML Dataset PER CLASS: each class's data config is conf/data/chisel_<class>.yaml.
+# Give the ids with --dataset road=<id> --dataset water=<id> ... (or write them under dataset_id below).
+# domain_check reads ONE dataset: --param data.clearml_dataset_id=<id>, else the first chosen class's own.
+name: gated-training-per-class-chisel
+project: chisel-segmentation
+version: "1.0.0"
+controller_queue: services
+check_data: chisel_road         # the data config of domain_check: which tiles it compares with production images
+
+steps:
+  domain_check: {task: domain-check, queue: kaggle}
+  label_check:  {task: label-check,  queue: kaggle}
+  serve_gate:   {task: serve-gate,   queue: kaggle}
+  train:        {task: Unet-resnet34, queue: kaggle}
+
+classes:
+  building:   {data: chisel_building,   dataset_id: null, architecture: unet, encoder: resnet34_imagenet, loss: building}
+  road:       {data: chisel_road,       dataset_id: null, architecture: unet, encoder: resnet34_imagenet, loss: road}
+  water:      {data: chisel_water,      dataset_id: null, architecture: unet, encoder: resnet34_imagenet, loss: water}
+  vegetation: {data: chisel_vegetation, dataset_id: null, architecture: unet, encoder: resnet34_imagenet, loss: vegetation}
+
+params:
+  data.clearml_dataset_id: null
+
+train_params:
+  preflight.enabled: false
+
+serve_params:
+  serve.runner: auto
+  serve.cpu_limit: 4
+  serve.memory_limit_gib: 16
+  serve.memory_margin_gib: 2

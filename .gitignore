@@ -13,3 +13,7 @@ offline/wheelhouse/
 
 # wheels for on-prem (tools/download_blocked_wheels.sh)
 blocked_wheels/
+
+# on-prem bring-in files (python tarball, git bundle)
+offline/python/
+offline/*.bundle

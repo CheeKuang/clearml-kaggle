@@ -1,6 +1,6 @@
 """Cut Singapore test tiles out of the exported Chisel crops and pre-label them with the deployed flex models.
 
-  python tools/singapore_prelabel.py [--raw data/singapore_raw] [--out data/singapore] [--models ~/Desktop/chisel-oem-flex/models_flex]
+  python tools/singapore_prelabel.py [--raw data/singapore_raw] [--out data/singapore] [--models ~/Desktop/chisel_new/chisel-oem-flex/models_flex]
 
 For each crop (RGBA PNG, transparent outside the drawn circle):
   1. slice it into 1280 px pieces at NATIVE scale (pad 0), as the server does with a large image, and run the four deployed
@@ -62,7 +62,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--raw", default="data/singapore_raw")
     ap.add_argument("--out", default="data/singapore")
-    ap.add_argument("--models", default=str(Path.home() / "Desktop/chisel-oem-flex/models_flex"))
+    ap.add_argument("--models", default=str(Path.home() / "Desktop/chisel_new/chisel-oem-flex/models_flex"))
     ap.add_argument("--seed", type=int, default=42)
     a = ap.parse_args()
     raw, out = Path(a.raw), Path(a.out)

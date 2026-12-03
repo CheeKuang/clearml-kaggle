@@ -329,7 +329,7 @@ looks up the newest non-archived base task of each name and hands the steps to C
 1. Install **Python 3.12**. (The newest Python often has no prebuilt wheels for torch, rasterio or torchgeo.)
 2. Create an environment and install the packages:
    ```bash
-   cd chisel_pipeline_new
+   cd chisel_training_pipeline
    python3.12 -m venv .venv
    source .venv/bin/activate
    pip install -r requirements.txt

@@ -1,4 +1,4 @@
-"""The pipeline plan: three gates, then one train step per class, then serve_gate_post. plan() and --dry-run only:
+"""The pipeline plan: two gates, then one train step per class, then serve_gate_post. plan() and --dry-run only:
 nothing touches ClearML.
 
   python -m pytest tests/test_pipeline_plan.py"""
@@ -11,18 +11,20 @@ from omegaconf import OmegaConf
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from src.orchestration.pipeline import GATES, plan  # noqa: E402
+from src.orchestration.pipeline import plan  # noqa: E402
+
+GATES = ["domain_check", "serve_gate_pre"]   # the plan() no longer has label_check; every train step waits for both
 
 YAMLS = ["pipeline/pipeline.yaml", "pipeline/pipeline_oem.yaml", "pipeline/pipeline_oem_segformer.yaml"]
 
 
 @pytest.mark.parametrize("yaml", YAMLS)
-def test_three_gates_then_the_train_steps_then_serve_gate_post(yaml):
+def test_two_gates_then_the_train_steps_then_serve_gate_post(yaml):
     steps = {s["name"]: s for s in plan(OmegaConf.load(ROOT / yaml))}
-    assert GATES == ["domain_check", "label_check", "serve_gate_pre"]
+    assert [name for name, s in steps.items() if not s["parents"]] == GATES
     assert all(steps[g]["parents"] == [] for g in GATES)                       # the gates run first, side by side
     trains = [s for name, s in steps.items() if name.startswith("train_")]
-    assert trains and all(s["parents"] == GATES for s in trains)               # every train step waits for all three
+    assert trains and all(s["parents"] == GATES for s in trains)               # every train step waits for both gates
     assert steps["serve_gate_post"]["parents"] == [s["name"] for s in trains]
     assert len(steps) == len(GATES) + len(trains) + 1
 

@@ -1,4 +1,4 @@
-# Chisel server: YOLO before, semantic models now, and how to move to SegFormer
+    # Chisel server: YOLO before, semantic models now, and how to move to SegFormer
 
 ## 1. The short version
 
@@ -43,7 +43,7 @@ Dockerfile, and the request and response format.
 | Edit | Line | What it does |
 |---|---|---|
 | import | 22 | `from libs.postprocess_semantic import postprocess_semantic_masks` |
-| read the info file | 93 to 100 | when a model has a `<model>.onnx.json`, read its `threshold`. An info file without a threshold stops the server at start-up with an error |
+| read the sidecar | 93 to 100 | when a model has a `<model>.onnx.json`, read its `threshold`. A sidecar without a threshold stops the server at start-up with an error |
 | choose the post-processing | 258 to 271 | a model **with** a threshold uses the new function; a model **without** one takes the old YOLO path |
 
 ```python
@@ -83,7 +83,7 @@ return (tile > conf_threshold).astype(np.uint8) * 255
 ### 3.3 The model files
 
 Same file names (`building.onnx`, `road.onnx`, `water.onnx`, `vegetation.onnx`), so `MODEL_SETTINGS` needs no change.
-Each now has an info file. The server reads only `threshold`; the other fields say which training run made the file:
+Each now has a sidecar. The server reads only `threshold`; the other fields say which training run made the file:
 
 ```json
 {"classes": ["road"], "threshold": 0.7, "architecture": "Unet/resnet34", "tta": "none",
@@ -109,7 +109,7 @@ Generation 2 proves that the path works end to end. It is not production quality
 | Part | Change? |
 |---|---|
 | `server.py` and `libs/postprocess_semantic.py` | **No change.** A SegFormer ONNX file has the same input and output (`probs`, 1 x 1 x 1280 x 1280). Checked: the real server code loaded SegFormer road and building models, answered HTTP 200 on three Singapore crops, and wrote no errors to its log |
-| the info file `.onnx.json` | made by the pipeline, as for the Unet. SegFormer thresholds: road 0.70, building 0.65 |
+| the sidecar `.onnx.json` | made by the pipeline, as for the Unet. SegFormer thresholds: road 0.70, building 0.65 |
 | the model files | replace `models/<class>.onnx` and `.onnx.json` |
 | training | another config: `architecture: segformer`, `encoder: mit_b0_imagenet` (or `mit_b1_imagenet`, `mit_b2_imagenet`), in `pipeline/pipeline_oem_segformer.yaml` |
 
@@ -117,7 +117,7 @@ Generation 2 proves that the path works end to end. It is not production quality
 
 1. **Train it.** `python -m src.orchestration.pipeline --config pipeline/pipeline_oem_segformer.yaml --local --queue kaggle --classes road,building --param data.clearml_dataset_id=<id>`. For one class only, give `architecture` and `encoder` for that class in the `classes:` block of the pipeline YAML. Other classes can stay on the Unet: the server does not care which architecture a model has.
 2. **Take the files of each `train_<class>` task in ClearML:** the artifacts `onnx_shrunk` and `onnx_meta`. Save them as `models/<class>.onnx` and `models/<class>.onnx.json`.
-3. **Check the sha256** of each `.onnx` against `files.onnx_shrunk.sha256` in its info file.
+3. **Check the sha256** of each `.onnx` against `files.onnx_shrunk.sha256` in its sidecar.
 4. **Measure memory and time** with all four models: `python -m src.gates.serve_check --models <folder> --tiles 1`.
 5. **Restart the server.** Do not put backups inside `models/`: the Dockerfile copies the whole folder into the image.
 6. **To go back:** copy the previous models and their `.json` files back, then restart.
@@ -127,7 +127,7 @@ Generation 2 proves that the path works end to end. It is not production quality
 | | Unet / ResNet-34 | SegFormer b0 |
 |---|---|---|
 | Model file (int8) | 24.6 MB | about 4 MB |
-| Four models loaded together (this Mac) | 2.80 GiB | **5.50 GiB** (assumed limit 8 GiB then; the production pod's memory request is 16 GiB, limit 32) |
+| Four models loaded together (this Mac) | 2.80 GiB | **5.50 GiB** (limit 8 GiB) |
 | Time for one 1280 px request, four models | 4.66 s | 2.62 s |
 | Training on a Kaggle GPU | about 1 h 50 min | about 5 to 5.5 h |
 | **Road IoU** (120 val crops, server's native scale) | **0.606** | 0.546 |
@@ -149,7 +149,7 @@ small labelled set of Singapore crops (50 to 100) is the way to settle questions
 ### 5.5 If you still want SegFormer
 
 Try `mit_b1_imagenet` or `mit_b2_imagenet` (bigger, slower, more memory), per class, and keep the Unet for any class where
-it scores higher. Check the memory first: the b0 models alone use 5.5 GiB (of the 16 GiB memory request of the production pod; the 8 GiB assumed when this was written was wrong).
+it scores higher. Check the memory first: the b0 models alone use 5.5 GiB of the 8 GiB limit.
 
 ## 6. How to roll back everything
 
