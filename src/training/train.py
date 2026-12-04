@@ -185,7 +185,7 @@ def build_trainer(cfg, task, out_dir: Path, device: str):
     early_stop = EarlyStopping("val/iou", mode="max", patience=cfg.train.patience)
     trainer = L.Trainer(max_epochs=cfg.train.epochs, accelerator="auto", devices=1, precision=precision,
                         deterministic="warn" if cfg.train.deterministic else None,
-                        logger=ClearMLLogger(task) if task else False,
+                        logger=ClearMLLogger(task, class_names(cfg.data)) if task else False,
                         callbacks=[checkpoint_keeper, early_stop],
                         default_root_dir=out_dir, enable_progress_bar=False, num_sanity_val_steps=0)
     return trainer, checkpoint_keeper, precision

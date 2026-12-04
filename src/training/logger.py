@@ -4,6 +4,11 @@ Lightning calls log_metrics() with keys like "val/iou"; this turns the key into 
     "val/iou"  -> title "val",     series "iou"     (one chart "val", one line "iou" on it)
     "lr"       -> title "metrics", series "lr"      (a key without "/")
 The x axis is the epoch, so every curve (and val/iou, the HPO objective) shares it.
+
+The same numbers are also drawn as two summary charts:
+    "loss"  with the lines train, val
+    "IoU"   with one line per class (val/iou_<class>) and the line mean (val/iou)
+A model with one class has no val/iou_<class> key, so its IoU line is named after the class.
 """
 from __future__ import annotations
 
@@ -14,9 +19,10 @@ UNGROUPED_TITLE = "metrics"                  # the chart for keys without a "/"
 
 
 class ClearMLLogger(Logger):
-    def __init__(self, task):
+    def __init__(self, task, class_names=()):
         super().__init__()
         self._task, self._log = task, task.get_logger()
+        self._class_names = list(class_names)
 
     @property
     def name(self) -> str:
@@ -45,6 +51,18 @@ class ClearMLLogger(Logger):
                 self._log.report_scalar(title, series, float(value), epoch)
             else:
                 self._log.report_scalar(UNGROUPED_TITLE, key, float(value), epoch)
+            self._report_summary_charts(key, float(value), epoch)
+
+    def _report_summary_charts(self, key: str, value: float, epoch: int):
+        """Draw the keys that belong on the "loss" and "IoU" charts a second time, on those charts."""
+        if key in ("train/loss", "val/loss"):
+            self._log.report_scalar("loss", key.split("/")[0], value, epoch)           # lines: train, val
+        elif key == "val/iou":
+            self._log.report_scalar("IoU", "mean", value, epoch)
+            if len(self._class_names) == 1:                                            # one class: mean IS that class
+                self._log.report_scalar("IoU", self._class_names[0], value, epoch)
+        elif key.startswith("val/iou_"):
+            self._log.report_scalar("IoU", key[len("val/iou_"):], value, epoch)        # one line per class
 
     @rank_zero_only
     def report_image(self, title, series, image, iteration):
