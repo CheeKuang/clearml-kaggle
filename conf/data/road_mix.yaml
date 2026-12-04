@@ -1,0 +1,8 @@
+# ONE binary class for a per-class road model: OpenEarthMap crops + LoveDA RURAL crops.
+# Made by: python -m src.data.prepare_road_mix  (masks are 0 / 255, 255 = road; see that file for how)
+defaults:
+  - _chisel_base
+  - _self_
+root: ./data/road_mix
+classes:
+  road: [255]
