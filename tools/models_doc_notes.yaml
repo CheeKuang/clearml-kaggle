@@ -1,0 +1,115 @@
+# Hand-written parts of the "Chisel flex - models and training data" doc (tools/make_models_doc.py).
+# Everything else (live models, backups, training runs, dataset names, training dates) is read from the
+# model sidecars (<class>.onnx.json) and ClearML each time the doc is built.
+#
+# Edit this file when you swap a model, revert one, or learn something worth writing down. Dates are YYYY-MM-DD.
+
+title: "Chisel flex: the models in use, what kind they are, and what they were trained on"
+models_dir: ../chisel-oem-flex/models_flex           # relative to the repo root
+extra_model_dirs:                                     # exported sets that are not live and not backups
+  - ../chisel-oem-flex/models_flex_segformer
+clearml_project: chisel-segmentation
+class_order: [vegetation, building, water, road]      # merge order on the server: the first class wins
+
+# What ClearML does not know: when a model went live, and why. One entry per change.
+events:
+  - {date: 2026-11-16, text: "Trees-only vegetation model put into the flex models folder."}
+  - {date: 2026-12-03, text: "Offline and airgap ClearML setup committed; two-gate pipeline with per-class datasets committed."}
+  - {date: 2026-12-04, text: "Flexible SegFormer water swapped into the flex server."}
+  - {date: 2026-12-05, text: "road_mix exported as a flexible model."}
+  - {date: 2026-12-07, text: "road_mix put live, then reverted to the old OEM-only road the same day."}
+  - {date: 2026-12-07, text: "ClearML project cleaned: 69 gate, test and debug tasks archived; 26 training runs renamed to <class>-<model>-<data>-<variant>-<MMDD>."}
+
+# Notes per model, keyed by the first 8 characters of its ClearML task id.
+models:
+  79c4c7c5: {kind: "UNet, ResNet-34 encoder (ImageNet)", note: "Original OEM-only road. Back live since 7 Dec 2026, after road_mix was reverted."}
+  b0fb3ae8: {kind: "UNet, ResNet-34 encoder (ImageNet)", note: "Misses some neighbouring buildings and unusual roofs; cause is the OEM-only training data."}
+  27cf6384: {kind: "SegFormer mit_b0 (smallest transformer)", note: "Live since 4 Dec 2026. Replaced the UNet water (0.742) and the fixed-size SegFormer."}
+  66b138f0: {kind: "UNet, ResNet-34 encoder (ImageNet)", note: "Trees only (OEM id 5)."}
+  53a2132c: {kind: "UNet, ResNet-34, encoder frozen 8 epochs", note: "Live 7 Dec 2026 and reverted the same day. Better on held-out LoveDA rural (0.651 against 0.417), slightly worse on OEM (0.586 against 0.610), and found 19% to 45% less road on all five Thai crops."}
+  1a8d5675: {kind: "UNet, ResNet-34 encoder", note: "Validation IoU 0.742. Replaced by SegFormer on 4 Dec 2026."}
+  80d1379c: {kind: "UNet, ResNet-34 encoder", note: "Trees plus farmland (the older definition). Replaced by the trees-only model."}
+  3bc35799: {kind: "UNet, ResNet-34, encoder frozen 8 epochs, weather augmentation on", note: "OEM + LoveDA rural and urban. Compare with the live building before any swap."}
+
+# Free sections, printed after the automatic ones. Each has a heading and any of: text, bullets, table.
+sections:
+  - heading: "What “kind” means here"
+    bullets:
+      - ["Semantic segmentation. ", "Each model gives every pixel a score for its one class; the threshold turns the score into a yes/no mask. One model per class. The older YOLO models found objects with a box first, then drew a mask inside it."]
+      - ["Flexible size (“flex”). ", "Any width and height that is a multiple of 32. Big images are cut into 1280 px tiles with 25% overlap, blended smoothly, and stitched back. Nothing is stretched."]
+      - ["Shrunk weights. ", "Weights stored as 8-bit integers, about 4 times smaller, with no measured loss in accuracy."]
+      - ["UNet against SegFormer. ", "UNet is an encoder-decoder that is good at sharp edges. SegFormer uses attention, and is smaller and faster."]
+
+  - heading: "Accuracy on held-out OpenEarthMap crops"
+    text: "200 crops of 416 px per class, from regions the models never saw. Measured 4 to 7 Dec 2026. Re-measure after a swap."
+    table:
+      header: [Class, Live model, IoU, Same class with SegFormer (flex)]
+      rows:
+        - [Road, "UNet OEM-only (road_mix scored 0.586)", "0.616", "0.595"]
+        - [Building, UNet, "0.810", "0.790"]
+        - [Water, SegFormer (flex), "0.885", "0.885"]
+        - [Vegetation, UNet, "0.673", "0.689"]
+
+  - heading: "Hazy and overcast images"
+    text: "Live models on 150 held-out crops with synthetic haze or an overcast look. IoU. Water and vegetation lose more than half under strong haze."
+    table:
+      header: [Class, Clean, Haze 0.15, Haze 0.30, Haze 0.50, Overcast]
+      rows:
+        - [Road, "0.618", "0.611", "0.596", "0.540", "0.553"]
+        - [Building, "0.781", "0.774", "0.751", "0.660", "0.673"]
+        - [Water, "0.835", "0.775", "0.639", "0.354", "0.446"]
+        - [Vegetation, "0.684", "0.678", "0.640", "0.316", "0.574"]
+
+  - heading: "Speed (Mac, live server, all four models, 25% overlap)"
+    text: "Time is almost all model compute and scales with the number of 1280 px tiles. Docker check with 4 CPUs and 16 GiB passed for 1 and 4 tiles; the models use about 2.3 GiB. A second request waits for the first (one worker)."
+
+  - heading: "oem-416 and the other datasets in detail"
+    table:
+      header: [Dataset, What it holds]
+      rows:
+        - ["oem-416 (live models)", "OpenEarthMap without the xBD tiles, 18,263 files. Original 0.25 to 0.5 m per pixel (231 at 0.25, 1,687 at 0.3, 49 at 0.31, 720 at 0.5), all resampled to 0.6 m. 416 x 416 px crops: 7,867 for training and 1,264 for validation, from 2,113 and 343 photos (231 photos too small, skipped). Validation holds out 11 whole regions (for example Baybay, Bielefeld, Christchurch, Mazowieckie)."]
+        - ["OEM class ids", "1 bareland, 2 rangeland, 3 developed space, 4 road, 5 tree, 6 water, 7 agriculture, 8 building. Each model turns one id into 255 and everything else into 0. Share of training pixels: building 18.4%, tree 18.3%, road 7.1%, water 2.9%."]
+        - ["LoveDA", "Chinese city and countryside tiles, 1024 px at 0.3 m. Only the validation part is on the Mac: 1,669 tiles, 992 rural (ids 2522 to 3513) and 677 urban (3514 to 4190). Shrunk to 0.6 m and cut into 4 crops per tile."]
+        - ["road-mix (029405db…)", "OEM crops plus 3,176 LoveDA rural crops for training (792 for validation). Binary road masks. Used by the road_mix model (reverted)."]
+        - ["building-mix (38aac755…)", "OEM crops plus 5,340 LoveDA crops, rural and urban, for training (1,336 for validation). Binary building masks. Used by the building run in progress."]
+        - ["Singapore test set v1", "17 tiles of 640 px, checked by hand in Label Studio. Never trained on. Pre-labelled by the deployed models and mostly accepted as they were, so the score favours those models."]
+
+  - heading: "Fixed-size sets and other models tried"
+    text: "Kept in ~/Desktop/chisel-oem-compare/models for comparison. Their road and building files are the same weights as the live flex ones unless noted."
+    table:
+      header: [Set, Kind, Trained on, What happened]
+      rows:
+        - [A_unet (fixed 1280), "UNet ResNet-34, fixed 1280 x 1280 input", "oem-416 (tasks 79c4c7c5, b0fb3ae8)", "The live road and building models are this set re-exported as flexible."]
+        - [B_freeze8, "UNet ResNet-34, encoder frozen for the first 8 epochs", "oem-416 (road task 4e3fa25c)", "Road validation IoU in training 0.587 against 0.615 for A_unet. Its stored server-path scores came from a different code version, so they are not comparable with A_unet's."]
+        - [C_segformer, "SegFormer mit_b0 for all four classes", "oem-416 (tasks ec4740d5 road, 5a59a2c0 building, 27cf6384 water, a5c34db1 vegetation)", "Exported as flexible into models_flex_segformer. Water is live. Road and building scored about 0.02 lower than UNet, vegetation about 0.016 higher."]
+        - [best_mix, UNet, oem-416, "Its road and building files are byte-for-byte the same as A_unet's."]
+        - [yolo_old, "YOLO: finds objects with a box, then a mask. Fixed 1280 input", "Not recorded in the files. Said to be OpenEarthMap and LoveDA; not verified.", "Fills whole roofs but runs neighbouring buildings together; marked 26% of crop a2b8471c as building against 19% for the UNet."]
+        - ["Colour-augmentation fine-tunes (*-aug-ft-*)", "Fine-tuned UNets and SegFormer water", "oem-416 with photometric augmentation (per ClearML)", "Scored lower on the Singapore test set (building 0.73, road 0.70, vegetation 0.79, water 0.39). That test favours the deployed models, so it is not proof either way."]
+
+  - heading: "Singapore test set v1 (November, before the water swap)"
+    text: "These scores are flattered, because the deployed models pre-labelled the tiles. Trust the weak spots more than the totals."
+    table:
+      header: [Class, Overall IoU, Weakest tile type]
+      rows:
+        - [Building, "0.837", "Dense city centre: only 19% of buildings found"]
+        - [Road, "0.828", "Landed housing 71%, forest 76% found"]
+        - [Vegetation, "0.965", "City-centre street trees 1%, industrial 24%"]
+        - [Water, "0.798", "Precision 0.80: 1 in 5 water pixels was wrong (the old fixed SegFormer)"]
+
+  - heading: "Where the files are"
+    table:
+      header: [What, Where]
+      rows:
+        - [Live models, "~/Desktop/chisel_new/chisel-oem-flex/models_flex (with .onnx.json: threshold and source run)"]
+        - [Backups, "models_flex/_unet_road_oem_backup, _unet_road_mix_backup, _unet_water_backup, _unet_vegetation_treeagri_backup, _segformer_box_water_backup"]
+        - [Flex SegFormer set and road_mix export, "chisel-oem-flex/models_flex_segformer, chisel-oem-flex/models_flex_roadmix"]
+        - [Fixed-size sets for comparison, "~/Desktop/chisel-oem-compare/models (A_unet, B_freeze8, C_segformer, best_mix, yolo_old)"]
+        - [Datasets, "chisel_training_pipeline/data/oem_416, road_mix, building_mix, loveda (ClearML: oem-416, road-mix, building-mix)"]
+        - [Training code and configs, "chisel_training_pipeline: src/data, conf/data, conf/loss"]
+        - [This doc, "tools/make_models_doc.py + tools/models_doc_notes.yaml; ClearML task models-doc in chisel-segmentation"]
+
+  - heading: "What could not be checked"
+    bullets:
+      - ["Ground truth. ", "No hand-drawn masks for your own crops, so no score says which model is right on them."]
+      - ["Older models. ", "What the YOLO models were trained on. (The colour-augmentation fine-tunes, *-aug-ft-*, were oem-416 with photometric augmentation on, per ClearML.)"]
+      - ["Swap dates. ", "Only as good as the events list in tools/models_doc_notes.yaml."]
