@@ -1,0 +1,52 @@
+# The same pipeline on OpenEarthMap (data/oem_416, 0.6 m per pixel; python -m src.data.prepare_oem). Differences from
+# pipeline.yaml: its own name, `check_data`, and a `data:` config per class (conf/data/oem_<class>.yaml). Run it with
+#   python -m src.orchestration.pipeline --config pipeline/pipeline_oem.yaml --queue kaggle --param data.clearml_dataset_id=<id>
+#
+# Per-class gated pipeline (production serves ONE model per class):
+#
+#   domain_check ──┐                    ┌─> train_building ─┐
+#                  ├─> (both gates) ────┼─> train_road      ├─> serve_gate_post
+#   serve_gate_pre ┘                    ├─> train_water     │   (the real ONNX models, all together)
+#   (untrained models of the chosen     └─> train_vegetation┘
+#    architectures, all together)
+#
+# Each step clones a base Task: register the base tasks first (docs/GUIDE.md, section 2.4) on the CURRENT commit.
+# Checklist before running: (1) code pushed and base tasks point at that commit, (2) an agent listens on every queue
+# named below, (3) data.clearml_dataset_id is the multi-class dataset (python -m src.data.upload ... --name loveda-multi).
+# serve_gate checks the production pod "Chisel Model" (CPU 4 request / 8 limit, memory 16 GiB request / 32 limit): inside Docker
+# when the agent has it (limits enforced), otherwise in a fresh process (exact peak, not enforced).
+name: gated-training-road-deepglobe
+project: chisel-segmentation
+version: "2.0.0"
+controller_queue: services      # queue served by an agent that runs the pipeline controller itself (or use --local)
+
+steps:                          # task = name of the base Task in the ClearML project, queue = where its agent listens
+  domain_check: {task: domain-check, queue: kaggle}           # train vs PRODUCTION images (needs preflight.production.*)
+  label_check:  {task: label-check,  queue: kaggle}           # label balance + rarity, train vs val, every class
+  serve_gate:   {task: serve-gate,   queue: kaggle}           # runs twice: before (untrained) and after training
+  train:        {task: Unet-resnet34, queue: kaggle}          # cloned once per class
+
+# One model per class. The key is the data config (conf/data/<class>.yaml) and the class name in production.
+# Architecture, encoder and loss may differ per class (names of conf/architecture/, conf/encoder/ and conf/loss/).
+check_data: road_deepglobe                   # data config of the domain_check step (all four classes of OpenEarthMap)
+classes:
+  road:       {data: road_deepglobe, architecture: unet, encoder: resnet34_imagenet, loss: road}
+
+
+# Written to "Overrides/<key>" on every step (same keys as clearml.tunable in conf/config.yaml).
+params:
+  data.clearml_dataset_id: null   # pass --param data.clearml_dataset_id=<id> (printed by python -m src.data.upload)
+  # domain_check compares the training crops with production images: ClearML Dataset singapore-production (18 Singapore
+  # crops, 2026-11-30). They score 0.60 against the 0.5 limit (optimistic: under 100 images), so as a gate the step would
+  # stop every run. It reports until there are 100 or more images; a new version of the dataset gets a new id here.
+  preflight.production.clearml_dataset_id: 119733beec9943b9b911ccfe773bcbba
+  preflight.domain_shift.mode: diagnostic
+
+train_params:                       # train steps only
+  preflight.enabled: false          # domain_check and label_check already gated this run
+
+serve_params:                       # both serve_gate steps (the production limits are in conf/serve/default.yaml)
+  serve.runner: auto
+  serve.cpu_limit: 4                # the pod's CPU request
+  serve.memory_limit_gib: 16        # the pod's memory request (limit 32)
+  serve.memory_margin_gib: 2        # the gate fails when the peak is above 16 - 2 = 14 GiB (inclusive)

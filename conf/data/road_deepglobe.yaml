@@ -1,0 +1,8 @@
+# ONE binary class for a per-class road model: OpenEarthMap crops + DeepGlobe road tiles (Thailand, Indonesia, India).
+# Made by: python -m src.data.prepare_deepglobe --deepglobe <train folder>  (masks are 0 / 255, 255 = road; see that file)
+defaults:
+  - _chisel_base
+  - _self_
+root: ./data/road_deepglobe
+classes:
+  road: [255]
