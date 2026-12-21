@@ -1,0 +1,8 @@
+# @package _global_
+# DINOv3 ViT-L/16 satellite (SAT-493M). Pair with architecture=dpt. Make the file once with src/convert_dinov3_weights.py.
+model:
+  encoder_name: tu-vit_large_patch16_dinov3.sat493m
+  encoder_weights: null
+pretrain:
+  source: local
+  path: ./weights/dinov3_sat_vitl16_encoder.pth

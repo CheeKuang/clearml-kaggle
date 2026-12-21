@@ -1,0 +1,4 @@
+# @package model
+# DPT (smp): the decoder for ViT encoders; Unet/FPN/UPerNet/Segformer fail on a ViT with "Unsupported model downsampling pattern".
+_target_: segmentation_models_pytorch.create_model
+arch: DPT

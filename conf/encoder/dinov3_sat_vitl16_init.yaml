@@ -1,0 +1,7 @@
+# @package _global_
+# DINOv3 ViT-L/16 SAT for a remote run: no local file, the encoder weights come from train.init_from.
+model:
+  encoder_name: tu-vit_large_patch16_dinov3.sat493m
+  encoder_weights: null
+pretrain:
+  source: init_from

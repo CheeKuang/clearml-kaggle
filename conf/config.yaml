@@ -137,3 +137,5 @@ clearml:                      # everything under here is about ClearML, not abou
     - serve.memory_margin_gib
     - serve.max_request_s
     - serve.tiles
+    - sweep.enabled
+    - export.onnx.enabled
