@@ -113,6 +113,7 @@ clearml:                      # everything under here is about ClearML, not abou
     - train.init_part
     - train.freeze_encoder
     - train.unfreeze_at_epoch
+    - train.amp
     - optimizer.encoder_lr_mult
     - augment.hflip
     - augment.vflip
