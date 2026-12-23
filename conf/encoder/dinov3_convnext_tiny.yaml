@@ -1,0 +1,9 @@
+# @package _global_
+# DINOv3 ConvNeXt-Tiny (LVD-1689M distilled from the ViT-7B; ImageNet mean/std, licence "dinov3-license"). Pair with
+# architecture=unet and data=oem_road_dinov3_lvd. For a tu- encoder smp wants encoder_weights: true (not "imagenet");
+# the weights come from the HF hub (timm/convnext_tiny.dinov3_lvd1689m) when the model is built.
+model:
+  encoder_name: tu-convnext_tiny.dinov3_lvd1689m
+  encoder_weights: true
+pretrain:
+  source: smp
