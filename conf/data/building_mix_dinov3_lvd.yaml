@@ -1,0 +1,6 @@
+# building_mix with the ImageNet input normalisation the DINOv3 LVD-1689M weights expect.
+defaults:
+  - building_mix
+  - _self_
+mean: [0.485, 0.456, 0.406]
+std: [0.229, 0.224, 0.225]
